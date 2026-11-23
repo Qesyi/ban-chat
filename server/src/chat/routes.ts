@@ -28,7 +28,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
   const notifyUsers = async (
     log: FastifyBaseLogger,
     userIds: string[],
-    event: { type: "room_added" | "room_removed" | "room_updated" | "room_cleared"; roomId: string },
+    event: { type: "room_added" | "room_removed" | "room_updated" | "room_hidden"; roomId: string },
   ) => {
     await Promise.all(
       userIds.map(async (userId) => {
@@ -104,7 +104,8 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         and(eq(other.roomId, rooms.id), ne(other.userId, me), eq(rooms.type, "direct")),
       )
       .leftJoin(otherUser, eq(otherUser.id, other.userId))
-      .where(eq(roomMembers.userId, me))
+      // Chats I deleted from my list stay out of it until a new message brings them back.
+      .where(and(eq(roomMembers.userId, me), eq(roomMembers.hidden, false)))
       .orderBy(rooms.createdAt);
     return { rooms: rows };
   });
@@ -171,25 +172,32 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     return { room: rows[0] };
   });
 
-  // ---------- CLEAR THE CHAT, FOR ME ONLY (any member, groups and DMs) ----------
-  // Nothing is deleted: we only remember "this person has seen everything up to message N".
-  app.post("/rooms/:id/clear", { preHandler: requireAuth }, async (request, reply) => {
+  // ---------- DELETE A DM FROM MY LIST (for me only) ----------
+  // Nothing is deleted for the other person. For me the chat leaves the list, and I only see
+  // messages newer than this moment. It comes back when someone writes (see ws/routes.ts) or
+  // when I open the person again. Groups are not hidden: you LEAVE them instead.
+  app.post("/rooms/:id/hide", { preHandler: requireAuth }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const roomId = params.data.id;
     const me = request.user.sub;
 
-    if (!(await loadMyRoom(roomId, me))) return reply.status(404).send({ error: "Room not found" });
+    const room = await loadMyRoom(roomId, me);
+    if (!room) return reply.status(404).send({ error: "Room not found" });
+    if (room.type !== "direct") {
+      return reply.status(400).send({ error: "Only direct chats can be deleted from your list. Leave the group instead." });
+    }
 
     await db
       .update(roomMembers)
       .set({
+        hidden: true,
         clearedBeforeId: sql`coalesce((select max(${messages.id}) from ${messages} where ${messages.roomId} = ${roomId}), 0)`,
       })
       .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)));
 
-    // Tell my OTHER tabs to empty their screen too.
-    await notifyUsers(request.log, [me], { type: "room_cleared", roomId });
+    // Cuts my live connections off from the room, and tells my other tabs to drop it.
+    await notifyUsers(request.log, [me], { type: "room_hidden", roomId });
     return reply.status(204).send();
   });
 
@@ -275,7 +283,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     // one DM room per pair, even if both people click "message" at the same instant.
     const dmKey = [me, target.id].sort().join(":");
 
-    const { room, created } = await db.transaction(async (tx) => {
+    const { room, created, revived } = await db.transaction(async (tx) => {
       const inserted = await tx
         .insert(rooms)
         .values({ type: "direct", dmKey })
@@ -302,10 +310,22 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         ])
         .onConflictDoNothing();
 
-      return { room: { id: roomId, type: "direct" as const, name: null }, created: inserted.length > 0 };
+      // If I had deleted this chat from my list, opening the person again brings it back.
+      const back = await tx
+        .update(roomMembers)
+        .set({ hidden: false })
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me), eq(roomMembers.hidden, true)))
+        .returning({ userId: roomMembers.userId });
+
+      return {
+        room: { id: roomId, type: "direct" as const, name: null },
+        created: inserted.length > 0,
+        revived: back.length > 0,
+      };
     });
 
     if (created) await notifyRoomAdded(request.log, [me, target.id], room.id);
+    else if (revived) await notifyRoomAdded(request.log, [me], room.id); // my other tabs too
 
     return reply.status(created ? 201 : 200).send({ room });
   });

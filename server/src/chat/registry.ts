@@ -4,7 +4,7 @@ import { roomTopic, userTopic, type RoomBus } from "./bus.js";
 const ROOM_PREFIX = roomTopic("");
 const USER_PREFIX = userTopic("");
 
-// If this mailbox note says "you were removed from room X", return X.
+// If this mailbox note says "you were removed from room X" (or "you deleted chat X"), return X.
 function removedRoomId(text: string): string | null {
   try {
     const note: unknown = JSON.parse(text);
@@ -12,7 +12,7 @@ function removedRoomId(text: string): string | null {
       typeof note === "object" &&
       note !== null &&
       "type" in note &&
-      note.type === "room_removed" &&
+      (note.type === "room_removed" || note.type === "room_hidden") &&
       "roomId" in note &&
       typeof note.roomId === "string"
     ) {

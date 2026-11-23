@@ -358,20 +358,29 @@ describe("editing and deleting a group, live", () => {
     await waitForListeners(roomId, 0); // both servers hung up on the dead room
   });
 
-  it("clearing a chat tells only your own other tabs, not the other people", async () => {
+  it("deleting a DM from my list cuts me off from it, and a new message from the other person brings it back", async () => {
     const cleo = await connectTo(serverA, "cleo");
     const dax = await connectTo(serverB, "dax");
 
-    const made = await postAs(serverA, cleo.token, "/rooms", { name: `${ROOM_NAME}_cl1` });
-    const roomId = made.json().room.id as string;
-    await cleo.next(); // her own "room_added"
-    await postAs(serverA, cleo.token, `/rooms/${roomId}/members`, { username: dax.username });
-    await dax.next(); // his "room_added"
+    const dm = await postAs(serverA, cleo.token, "/dms", { username: dax.username });
+    const roomId = dm.json().room.id as string;
+    await cleo.next(); // "room_added" for both
+    await dax.next();
+    await join(cleo, roomId);
+    await join(dax, roomId);
+    await waitForListeners(roomId, 2);
 
-    const cleared = await postAs(serverA, cleo.token, `/rooms/${roomId}/clear`, {});
-    expect(cleared.statusCode).toBe(204);
-    expect(await cleo.next()).toEqual({ type: "room_cleared", roomId });
+    const hidden = await postAs(serverA, cleo.token, `/rooms/${roomId}/hide`, {});
+    expect(hidden.statusCode).toBe(204);
+    expect(await cleo.next()).toEqual({ type: "room_hidden", roomId });
+    await waitForListeners(roomId, 1); // only dax's server is still listening
+    await sleep(200);
+    expect(dax.inbox).toHaveLength(0); // dax was not told anything
+
+    dax.sendJson({ type: "send", roomId, content: "you there?" });
+    expect((await dax.next()).message.content).toBe("you there?");
+    expect(await cleo.next()).toEqual({ type: "room_added", roomId }); // the chat comes back
     await sleep(300);
-    expect(dax.inbox).toHaveLength(0);
+    expect(cleo.inbox).toHaveLength(0); // she did NOT get the message live: she re-joins and reads it
   });
 });

@@ -36,7 +36,7 @@ export default function ChatScreen({
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
-  const { messagesByRoom, unread, status, notice, send, markRead, forgetHistory } = useChat({
+  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom } = useChat({
     roomIds,
     activeRoomId: activeId,
     userId: user.id,
@@ -165,9 +165,10 @@ export default function ChatScreen({
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
-              onClear={async () => {
-                await guard(() => api.clearRoom(activeRoom.id));
-                forgetHistory(activeRoom.id); // don't wait for the note: empty the screen now
+              onDeleteChat={async () => {
+                await guard(() => api.hideRoom(activeRoom.id));
+                forgetRoom(activeRoom.id); // don't wait for the note
+                await guard(refreshRooms); // it is gone from the list: we land on #general
               }}
               onEditRoom={async (changes) => {
                 await guard(() => api.updateRoom(activeRoom.id, changes));

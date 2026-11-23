@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { and, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { roomMembers } from "../db/schema.js";
 import type { Registry } from "./registry.js";
@@ -16,7 +16,14 @@ export async function sweepMemberships(registry: Registry): Promise<number> {
   const rows = await db
     .select({ roomId: roomMembers.roomId, userId: roomMembers.userId })
     .from(roomMembers)
-    .where(and(inArray(roomMembers.roomId, roomIds), inArray(roomMembers.userId, userIds)));
+    .where(
+      and(
+        inArray(roomMembers.roomId, roomIds),
+        inArray(roomMembers.userId, userIds),
+        // A chat I deleted from my list must not keep sending me messages either.
+        eq(roomMembers.hidden, false),
+      ),
+    );
 
   const stillMembers = new Set(rows.map((r) => `${r.roomId}:${r.userId}`));
   let evicted = 0;

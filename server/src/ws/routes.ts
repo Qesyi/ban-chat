@@ -5,9 +5,9 @@ import { db } from "../db/client.js";
 import { users } from "../db/schema.js";
 import { env } from "../config.js";
 import { requireAuth } from "../auth/guard.js";
-import { roomTopic, type RoomBus } from "../chat/bus.js";
+import { roomTopic, userTopic, type RoomBus } from "../chat/bus.js";
 import type { Registry } from "../chat/registry.js";
-import { isMember, recentMessages, saveMessage } from "../chat/service.js";
+import { isMember, recentMessages, saveMessage, unhideRoom } from "../chat/service.js";
 import { clientMessageSchema } from "./messages.js";
 import { TokenBucket, type MessageLimit } from "./token-bucket.js";
 
@@ -107,6 +107,17 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             } catch (err) {
               request.log.error({ err }, "failed to save message");
               return sendError("save_failed", "Your message could not be saved. Please try again.");
+            }
+
+            // A chat someone deleted from their list comes back when a new message arrives.
+            // Best effort: the message is already safe, so a hiccup here must not fail the send.
+            try {
+              const revived = await unhideRoom(msg.roomId);
+              await Promise.all(
+                revived.map((id) => opts.bus.publish(userTopic(id), { type: "room_added", roomId: msg.roomId })),
+              );
+            } catch (err) {
+              request.log.warn({ err }, "failed to bring back deleted chats");
             }
 
             // ...THEN publish to Redis. Every server (including this one) delivers its own copy

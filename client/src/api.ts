@@ -88,7 +88,8 @@ export const api = {
     request<void>(`/rooms/${roomId}/members/${userId}`, { method: "DELETE" }),
   updateRoom: (roomId: string, changes: { name?: string; description?: string }) =>
     request<{ room: { id: string } }>(`/rooms/${roomId}`, { method: "PATCH", body: changes }),
-  clearRoom: (roomId: string) => request<void>(`/rooms/${roomId}/clear`, { method: "POST" }),
+  // Delete a DM from MY list (the other person keeps theirs).
+  hideRoom: (roomId: string) => request<void>(`/rooms/${roomId}/hide`, { method: "POST" }),
   deleteRoom: (roomId: string) => request<void>(`/rooms/${roomId}`, { method: "DELETE" }),
   setRole: (roomId: string, userId: string, role: "admin" | "member") =>
     request<void>(`/rooms/${roomId}/members/${userId}`, { method: "PATCH", body: { role } }),

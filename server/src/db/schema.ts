@@ -85,9 +85,10 @@ export const roomMembers = pgTable(
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
     // "admin" helpers may add/remove regular members and edit the group. Everyone starts as "member".
     role: memberRole("role").notNull().default("member"),
-    // "Clear chat" (for ME only): the id of the newest message when this person pressed Clear.
-    // They only see messages with a higher id. Nothing is deleted, so everyone else keeps
-    // their history. NULL = never cleared.
+    // "Delete chat" (for ME only): this chat is hidden from my list, and I only see messages
+    // newer than clearedBeforeId (the newest message when I deleted it). Nothing is really
+    // deleted, so everyone else keeps their chat. A new message flips `hidden` back to false.
+    hidden: boolean("hidden").notNull().default(false),
     clearedBeforeId: bigint("cleared_before_id", { mode: "number" }),
   },
   (t) => [

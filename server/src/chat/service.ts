@@ -40,6 +40,17 @@ export async function saveMessage(input: {
   return { ...input, id: row.id, createdAt: row.createdAt.toISOString() };
 }
 
+// A chat someone deleted from their list comes back when a new message arrives.
+// Returns who it came back for (so we can tell their screens).
+export async function unhideRoom(roomId: string): Promise<string[]> {
+  const rows = await db
+    .update(roomMembers)
+    .set({ hidden: false })
+    .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.hidden, true)))
+    .returning({ userId: roomMembers.userId });
+  return rows.map((r) => r.userId);
+}
+
 // Newest N messages THIS PERSON may see, returned oldest-first so a screen can render them top to
 // bottom. "May see" = newer than the point where they last pressed "Clear chat" (if ever).
 // Uses the (roomId, id) index we built in Phase 2.

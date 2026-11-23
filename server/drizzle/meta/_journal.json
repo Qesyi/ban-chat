@@ -50,6 +50,13 @@
       "when": 1795419263349,
       "tag": "0006_loose_zaladane",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795419752917,
+      "tag": "0007_third_rhodey",
+      "breakpoints": true
     }
   ]
 }

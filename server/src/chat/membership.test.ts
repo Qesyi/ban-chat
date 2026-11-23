@@ -4,7 +4,7 @@ import { and, eq, inArray, like } from "drizzle-orm";
 import { buildApp } from "../app.js";
 import { db, pool } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
-import { recentMessages, saveMessage } from "./service.js";
+import { recentMessages, saveMessage, unhideRoom } from "./service.js";
 
 // Its own email domain and room-name prefix, so parallel test files never touch our data.
 const TEST_DOMAIN = "@members.vitest.invalid";
@@ -183,46 +183,64 @@ describe("profile about line is visible to the people you chat with", () => {
   });
 });
 
-describe("POST /rooms/:id/clear (clear chat for me only)", () => {
-  it("hides old messages from the one who cleared, keeps them for others, and shows new ones", async () => {
-    const ann = await register("clr_ann");
-    const ben = await register("clr_ben");
-    const roomId = await makeGroup(ann, "clear1", [ben]);
+describe("POST /rooms/:id/hide (delete a DM from my list, for me only)", () => {
+  async function openDm(a: Person, b: Person) {
+    const dm = await post(a, "/dms", { username: b.username });
+    expect(dm.statusCode).toBe(201);
+    return dm.json().room.id as string;
+  }
+  const listed = async (who: Person, roomId: string) => (await myRoomIds(who)).includes(roomId);
+
+  it("removes the chat from my list only, and a new message brings it back WITHOUT the old ones", async () => {
+    const cat = await register("hid_cat");
+    const dan = await register("hid_dan");
+    const roomId = await openDm(cat, dan);
     const say = (who: Person, content: string) =>
       saveMessage({ roomId, userId: who.id, username: who.username, content });
     const textFor = async (who: Person) => (await recentMessages(roomId, who.id)).map((m) => m.content);
 
-    await say(ann, "one");
-    await say(ben, "two");
-    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
+    await say(dan, "old news");
+    expect((await post(cat, `/rooms/${roomId}/hide`, {})).statusCode).toBe(204);
 
-    expect(await textFor(ann)).toEqual([]); // her screen is empty...
-    expect(await textFor(ben)).toEqual(["one", "two"]); // ...his is untouched
+    expect(await listed(cat, roomId)).toBe(false); // gone from MY list...
+    expect(await listed(dan, roomId)).toBe(true); // ...not from his
+    expect(await textFor(dan)).toEqual(["old news"]);
 
-    await say(ben, "three");
-    expect(await textFor(ann)).toEqual(["three"]); // only NEW messages come back to her
-
-    // Clearing again (or clearing an already-empty chat) is fine, and still only affects her.
-    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
-    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
-    expect(await textFor(ann)).toEqual([]);
-    expect(await textFor(ben)).toEqual(["one", "two", "three"]);
-    await say(ann, "four");
-    expect(await textFor(ann)).toEqual(["four"]);
+    await say(dan, "you there?");
+    expect(await unhideRoom(roomId)).toEqual([cat.id]); // the send path does exactly this
+    expect(await unhideRoom(roomId)).toEqual([]); // nothing left to bring back
+    expect(await listed(cat, roomId)).toBe(true);
+    expect(await textFor(cat)).toEqual(["you there?"]); // only what came AFTER I deleted it
+    expect(await textFor(dan)).toEqual(["old news", "you there?"]);
   });
 
-  it("works in a DM, and answers an outsider with 404", async () => {
-    const cat = await register("clr_cat");
-    const dan = await register("clr_dan");
-    const eve = await register("clr_eve");
-    const dm = await post(cat, "/dms", { username: dan.username });
-    const roomId = dm.json().room.id as string;
-    await saveMessage({ roomId, userId: dan.id, username: dan.username, content: "hey" });
+  it("opening the person again brings the chat back, still without the old messages", async () => {
+    const eve = await register("hid_eve");
+    const fay = await register("hid_fay");
+    const roomId = await openDm(eve, fay);
+    await saveMessage({ roomId, userId: fay.id, username: fay.username, content: "before" });
 
-    expect((await post(eve, `/rooms/${roomId}/clear`, {})).statusCode).toBe(404);
-    expect((await post(cat, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
-    expect(await recentMessages(roomId, cat.id)).toHaveLength(0);
-    expect(await recentMessages(roomId, dan.id)).toHaveLength(1);
-    expect((await post(cat, "/rooms/not-a-uuid/clear", {})).statusCode).toBe(400);
+    expect((await post(eve, `/rooms/${roomId}/hide`, {})).statusCode).toBe(204);
+    expect(await listed(eve, roomId)).toBe(false);
+
+    const again = await post(eve, "/dms", { username: fay.username });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().room.id).toBe(roomId);
+    expect(await listed(eve, roomId)).toBe(true);
+    expect(await recentMessages(roomId, eve.id)).toHaveLength(0);
+  });
+
+  it("refuses groups (leave instead), and answers outsiders with 404", async () => {
+    const gus = await register("hid_gus");
+    const hal = await register("hid_hal");
+    const ivy = await register("hid_ivy");
+    const groupId = await makeGroup(gus, "hide1", [hal]);
+    const dmId = await openDm(gus, hal);
+
+    expect((await post(gus, `/rooms/${groupId}/hide`, {})).statusCode).toBe(400);
+    expect(await listed(gus, groupId)).toBe(true);
+    expect((await post(ivy, `/rooms/${dmId}/hide`, {})).statusCode).toBe(404);
+    expect(await listed(hal, dmId)).toBe(true); // the outsider's attempt changed nothing
+    expect((await post(gus, "/rooms/not-a-uuid/hide", {})).statusCode).toBe(400);
   });
 });

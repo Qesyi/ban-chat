@@ -23,7 +23,7 @@ export default function ChatRoom({
   onAddMember,
   loadMembers,
   onRemoveMember,
-  onClear,
+  onDeleteChat,
   onEditRoom,
   onSetRole,
   onTransfer,
@@ -41,7 +41,7 @@ export default function ChatRoom({
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
-  onClear: () => Promise<void>;
+  onDeleteChat: () => Promise<void>;
   onEditRoom: (changes: { name?: string; description?: string }) => Promise<void>;
   onSetRole: (userId: string, role: "admin" | "member") => Promise<void>;
   onTransfer: (userId: string) => Promise<void>;
@@ -53,8 +53,8 @@ export default function ChatRoom({
   const [adding, setAdding] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [addedNote, setAddedNote] = useState<string | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [clearError, setClearError] = useState<string | null>(null);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const [deleteChatError, setDeleteChatError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
@@ -75,14 +75,13 @@ export default function ChatRoom({
     setAdding(false);
   };
 
-  const clearChat = async () => {
-    setClearError(null);
+  const deleteChat = async () => {
+    setDeleteChatError(null);
     try {
-      await onClear();
+      await onDeleteChat(); // on success this whole screen goes away
     } catch (err) {
-      setClearError(errorText(err));
-    } finally {
-      setConfirmClear(false);
+      setDeleteChatError(errorText(err));
+      setConfirmDeleteChat(false);
     }
   };
 
@@ -121,20 +120,21 @@ export default function ChatRoom({
               {adding ? "Cancel" : "+ Add person"}
             </button>
           )}
-          {confirmClear ? (
-            <span className="flex items-center gap-2 text-xs">
-              <button onClick={clearChat} className="font-medium text-red-600 hover:underline">
-                Clear for me?
+          {room.type === "direct" &&
+            (confirmDeleteChat ? (
+              <span className="flex items-center gap-2 text-xs">
+                <button onClick={deleteChat} className="font-medium text-red-600 hover:underline">
+                  Delete for me?
+                </button>
+                <button onClick={() => setConfirmDeleteChat(false)} className="text-zinc-500 hover:underline">
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button onClick={() => setConfirmDeleteChat(true)} className="text-violet-600 hover:underline">
+                Delete chat
               </button>
-              <button onClick={() => setConfirmClear(false)} className="text-zinc-500 hover:underline">
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button onClick={() => setConfirmClear(true)} className="text-violet-600 hover:underline">
-              Clear chat
-            </button>
-          )}
+            ))}
           {canSeeMembers && (
             <button onClick={() => setShowMembers((v) => !v)} className="text-violet-600 hover:underline">
               {showMembers ? "Hide info" : "Group info"}
@@ -194,9 +194,9 @@ export default function ChatRoom({
         <div ref={bottomRef} />
       </div>
 
-      {clearError && (
+      {deleteChatError && (
         <p role="alert" className="mx-4 mb-2 text-xs text-red-600">
-          {clearError}
+          {deleteChatError}
         </p>
       )}
 
