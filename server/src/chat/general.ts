@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type { PgDatabase } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
@@ -15,13 +15,14 @@ type DbOrTx = PgDatabase<NodePgQueryResultHKT, typeof schema>;
 export async function ensureGeneralRoom(executor: DbOrTx = db): Promise<string> {
   await executor
     .insert(rooms)
-    .values({ type: "group", name: GENERAL_ROOM_NAME })
-    .onConflictDoNothing({ target: rooms.name });
+    .values({ type: "group", name: GENERAL_ROOM_NAME, isSystem: true })
+    // No target on purpose: the only unique rule this insert can hit is the system-name index.
+    .onConflictDoNothing();
 
   const rows = await executor
     .select({ id: rooms.id })
     .from(rooms)
-    .where(eq(rooms.name, GENERAL_ROOM_NAME))
+    .where(and(eq(rooms.name, GENERAL_ROOM_NAME), eq(rooms.isSystem, true)))
     .limit(1);
   const room = rows[0];
   if (!room) throw new Error("The general room is missing");

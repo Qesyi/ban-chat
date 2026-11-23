@@ -5,7 +5,8 @@ import { db } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { userTopic, type RoomBus } from "./bus.js";
-import { isUniqueViolation, validationError } from "../http-errors.js";
+import { validationError } from "../http-errors.js";
+import { GENERAL_ROOM_NAME } from "./general.js";
 import { addMemberSchema, createDmSchema, createRoomSchema, roomParamsSchema } from "./schemas.js";
 
 export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
@@ -61,26 +62,27 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (!parsed.success) return reply.status(400).send(validationError(parsed.error.issues));
     const userId = request.user.sub;
 
-    try {
-      // All or nothing: a room can never exist without its creator being on the guest list.
-      const room = await db.transaction(async (tx) => {
-        const rows = await tx
-          .insert(rooms)
-          .values({ type: "group", name: parsed.data.name, createdBy: userId })
-          .returning({ id: rooms.id, type: rooms.type, name: rooms.name });
-        const created = rows[0];
-        if (!created) throw new Error("Insert returned no row");
-        await tx.insert(roomMembers).values({ roomId: created.id, userId });
-        return created;
-      });
-      await notifyRoomAdded(request.log, [userId], room.id); // your OTHER tabs learn of it too
-      return reply.status(201).send({ room });
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        return reply.status(409).send({ error: "That room name is already taken" });
-      }
-      throw err;
+    // "general" belongs to the system room. A look-alike would be confusing (and a trick).
+    if (parsed.data.name === GENERAL_ROOM_NAME) {
+      return reply.status(400).send(
+        validationError([{ path: ["name"], message: "That name is reserved" }]),
+      );
     }
+
+    // Names are just labels, so duplicates are fine: no "name taken" error to handle.
+    // All or nothing: a room can never exist without its creator being on the guest list.
+    const room = await db.transaction(async (tx) => {
+      const rows = await tx
+        .insert(rooms)
+        .values({ type: "group", name: parsed.data.name, createdBy: userId })
+        .returning({ id: rooms.id, type: rooms.type, name: rooms.name });
+      const created = rows[0];
+      if (!created) throw new Error("Insert returned no row");
+      await tx.insert(roomMembers).values({ roomId: created.id, userId });
+      return created;
+    });
+    await notifyRoomAdded(request.log, [userId], room.id); // your OTHER tabs learn of it too
+    return reply.status(201).send({ room });
   });
 
   // ---------- ADD SOMEONE TO A GROUP (creator only) ----------

@@ -97,11 +97,28 @@ describe("POST /rooms", () => {
     }
   });
 
-  it("answers 409 when the name is taken (even with different capitals)", async () => {
-    const alice = await register("dupe");
-    await makeGroup(alice, "taken");
-    const res = await post(alice, "/rooms", { name: `${NAME_PREFIX}_TAKEN` });
-    expect(res.statusCode).toBe(409);
+  it("lets different people use the same group name (names are just labels)", async () => {
+    const alice = await register("fam1");
+    const bob = await register("fam2");
+    const a = await post(alice, "/rooms", { name: `${NAME_PREFIX}_family` });
+    const b = await post(bob, "/rooms", { name: `${NAME_PREFIX}_FAMILY` }); // capitals are normalised
+    expect(a.statusCode).toBe(201);
+    expect(b.statusCode).toBe(201);
+    expect(a.json().room.id).not.toBe(b.json().room.id);
+
+    // Each person sees only their own "family".
+    const mine = (await myRooms(alice)).filter((r) => r.name === `${NAME_PREFIX}_family`);
+    expect(mine.map((r) => r.id)).toEqual([a.json().room.id]);
+  });
+
+  it("refuses the reserved name 'general', so there stays exactly one #general", async () => {
+    const alice = await register("resv");
+    for (const name of ["general", "  General  "]) {
+      const res = await post(alice, "/rooms", { name });
+      expect(res.statusCode, `name ${JSON.stringify(name)}`).toBe(400);
+    }
+    const generals = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.name, "general"));
+    expect(generals).toHaveLength(1);
   });
 });
 

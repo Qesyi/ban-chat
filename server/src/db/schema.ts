@@ -10,6 +10,8 @@ import {
   index,
   primaryKey,
   check,
+  boolean,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 // USERS: one row per person.
@@ -32,7 +34,9 @@ export const rooms = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     type: roomType("type").notNull().default("group"),
     // Groups have a name. DMs don't (the UI shows the other person's name).
-    name: varchar("name", { length: 64 }).unique(),
+    // NOT unique: two different people may both have a "family" group. The room's id is its
+    // identity; the name is only a label. (The one exception is the system room, see below.)
+    name: varchar("name", { length: 64 }),
     // DMs only: both user ids, sorted, joined with ":". The UNIQUE constraint makes it
     // impossible for two people to end up with two separate DM rooms, even if both
     // click "message" at the same instant.
@@ -40,9 +44,15 @@ export const rooms = pgTable(
     // Who made this group. Only they may add members (for now). NULL for rooms the system
     // made (#general) and for DMs. If that person deletes their account the room survives.
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    // True only for rooms the SYSTEM owns (#general). Nobody may leave or remove people from
+    // them, and their name stays unique (see the partial index below).
+    isSystem: boolean("is_system").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    // Uniqueness ONLY among system rooms. This is what stops two people signing up at the same
+    // instant from creating two #general rooms, without forcing every group name to be unique.
+    uniqueIndex("rooms_system_name_unique").on(t.name).where(sql`${t.isSystem}`),
     // The database itself enforces: groups need a name and no dmKey; DMs need a dmKey and no name.
     check(
       "rooms_type_fields_chk",
