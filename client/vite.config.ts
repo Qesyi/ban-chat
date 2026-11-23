@@ -17,6 +17,7 @@ export default defineConfig({
     proxy: {
       '/auth': API,
       '/rooms': API,
+      '/dms': API,
       '/ws': { target: API, ws: true },
     },
   },

@@ -36,17 +36,33 @@ function retryDelay(attempt: number): number {
   return base / 2 + Math.random() * (base / 2);
 }
 
-export function useChat(roomId: string, onSessionExpired: () => void) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+type Options = {
+  roomIds: string[]; // every room we're a member of: we listen to ALL of them
+  activeRoomId: string | null; // the one on screen (no unread badge for it)
+  userId: string;
+  onSessionExpired: () => void;
+};
+
+// ONE connection for the whole app. Like a phone line that stays up while you flip between chats.
+export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Options) {
+  const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
+  const [unread, setUnread] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [notice, setNotice] = useState<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Rooms we've already asked THIS connection to join (cleared on every new connection).
+  const joinedRef = useRef(new Set<string>());
 
-  // Always call the LATEST version of the callback, without restarting the connection.
+  // Latest values for code that must not restart the connection when they change.
+  const roomIdsRef = useRef(roomIds);
+  const activeRef = useRef(activeRoomId);
+  const userIdRef = useRef(userId);
   const expiredRef = useRef(onSessionExpired);
   useEffect(() => {
+    activeRef.current = activeRoomId;
+    userIdRef.current = userId;
     expiredRef.current = onSessionExpired;
   });
 
@@ -55,6 +71,26 @@ export function useChat(roomId: string, onSessionExpired: () => void) {
     clearTimeout(noticeTimer.current);
     noticeTimer.current = setTimeout(() => setNotice(null), 4000);
   }, []);
+
+  // Ask to join every room we haven't joined yet on this connection.
+  const joinPending = useCallback(() => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    for (const roomId of roomIdsRef.current) {
+      if (joinedRef.current.has(roomId)) continue;
+      joinedRef.current.add(roomId);
+      ws.send(JSON.stringify({ type: "join", roomId }));
+    }
+  }, []);
+
+  // A new room appeared (we created it, or opened a DM): join it on the existing connection.
+  const roomKey = roomIds.join(",");
+  useEffect(() => {
+    roomIdsRef.current = roomIds;
+    joinPending();
+    // roomKey changes exactly when the set of rooms changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomKey, joinPending]);
 
   useEffect(() => {
     let stopped = false; // true once we deliberately leave (unmount or login expired)
@@ -73,7 +109,8 @@ export function useChat(roomId: string, onSessionExpired: () => void) {
         opened = true;
         attempt = 0;
         setStatus("open");
-        ws.send(JSON.stringify({ type: "join", roomId }));
+        joinedRef.current.clear(); // a brand-new connection has joined nothing yet
+        joinPending();
       };
 
       ws.onmessage = (event) => {
@@ -81,11 +118,20 @@ export function useChat(roomId: string, onSessionExpired: () => void) {
         if (!msg) return;
         switch (msg.type) {
           case "joined":
-            setMessages((prev) => mergeById(prev, msg.history));
+            setMessagesByRoom((prev) => ({
+              ...prev,
+              [msg.roomId]: mergeById(prev[msg.roomId] ?? [], msg.history),
+            }));
             break;
-          case "message":
-            setMessages((prev) => mergeById(prev, [msg.message]));
+          case "message": {
+            const m = msg.message;
+            setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
+            // Someone else spoke in a room we're not looking at: add a badge.
+            if (m.roomId !== activeRef.current && m.userId !== userIdRef.current) {
+              setUnread((prev) => ({ ...prev, [m.roomId]: (prev[m.roomId] ?? 0) + 1 }));
+            }
             break;
+          }
           case "error":
             showNotice(msg.message);
             break;
@@ -120,18 +166,20 @@ export function useChat(roomId: string, onSessionExpired: () => void) {
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [roomId, showNotice]);
+  }, [joinPending, showNotice]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
-  const send = useCallback(
-    (content: string): boolean => {
-      const ws = socketRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      ws.send(JSON.stringify({ type: "send", roomId, content }));
-      return true;
-    },
-    [roomId],
-  );
+  const send = useCallback((roomId: string, content: string): boolean => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ type: "send", roomId, content }));
+    return true;
+  }, []);
 
-  return { messages, status, notice, send };
+  // "I've looked at this room": clear its badge.
+  const markRead = useCallback((roomId: string) => {
+    setUnread((prev) => (prev[roomId] ? { ...prev, [roomId]: 0 } : prev));
+  }, []);
+
+  return { messagesByRoom, unread, status, notice, send, markRead };
 }

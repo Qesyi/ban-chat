@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
@@ -10,11 +11,30 @@ export const roomRoutes: FastifyPluginAsync = async (app) => {
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
   // The WHERE clause is the whole security story: only rooms where YOU are a member.
   app.get("/rooms", { preHandler: requireAuth }, async (request) => {
+    const me = request.user.sub;
+    // For a DM, also fetch "the OTHER person" (the other row on the guest list), because a DM
+    // has no name of its own: the screen shows who you're talking to. Groups get null.
+    const other = alias(roomMembers, "other_member");
+    const otherUser = alias(users, "other_user");
+
     const rows = await db
-      .select({ id: rooms.id, type: rooms.type, name: rooms.name })
+      .select({
+        id: rooms.id,
+        type: rooms.type,
+        name: rooms.name,
+        otherUsername: otherUser.username,
+        // Lets the screen show "Add person" only to the one who may use it. (The server still
+        // checks on every request; this is just so we don't show a button that always fails.)
+        isCreator: sql<boolean>`coalesce(${rooms.createdBy} = ${me}, false)`,
+      })
       .from(roomMembers)
       .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
-      .where(eq(roomMembers.userId, request.user.sub))
+      .leftJoin(
+        other,
+        and(eq(other.roomId, rooms.id), ne(other.userId, me), eq(rooms.type, "direct")),
+      )
+      .leftJoin(otherUser, eq(otherUser.id, other.userId))
+      .where(eq(roomMembers.userId, me))
       .orderBy(rooms.createdAt);
     return { rooms: rows };
   });

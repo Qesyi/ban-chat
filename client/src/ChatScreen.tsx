@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
-import { api, ApiError, type Room, type User } from "./api.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, ApiError, roomLabel, type Room, type User } from "./api.ts";
 import ChatRoom from "./ChatRoom.tsx";
+import Sidebar from "./Sidebar.tsx";
+import { useChat } from "./useChat.ts";
 
-type RoomsState =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; room: Room };
+type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready" };
 
 export default function ChatScreen({
   user,
@@ -16,35 +15,85 @@ export default function ChatScreen({
   onLogout: () => void;
   onSessionExpired: () => void;
 }) {
-  const [state, setState] = useState<RoomsState>({ status: "loading" });
+  const [load, setLoad] = useState<LoadState>({ status: "loading" });
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
 
-  // Which room do we open? The server tells us which rooms we're allowed in.
+  const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
+  const { messagesByRoom, unread, status, notice, send, markRead } = useChat({
+    roomIds,
+    activeRoomId: activeId,
+    userId: user.id,
+    onSessionExpired,
+  });
+
+  // Which rooms am I allowed in? The server tells us.
   useEffect(() => {
     let cancelled = false;
     api
       .rooms()
-      .then((rooms) => {
+      .then((list) => {
         if (cancelled) return;
-        const room = rooms.find((r) => r.name === "general") ?? rooms[0];
-        setState(room ? { status: "ready", room } : { status: "error", message: "You are not in any rooms yet." });
+        setRooms(list);
+        const first = list.find((r) => r.name === "general") ?? list[0];
+        setActiveId((current) => current ?? first?.id ?? null);
+        setLoad({ status: "ready" });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) onSessionExpired();
-        else setState({ status: "error", message: "Could not load your rooms." });
+        else setLoad({ status: "error", message: "Could not load your rooms." });
       });
     return () => {
       cancelled = true;
     };
   }, [onSessionExpired]);
 
+  const openRoom = useCallback(
+    (roomId: string | null) => {
+      setActiveId(roomId);
+      if (roomId) markRead(roomId);
+    },
+    [markRead],
+  );
+
+  // Wraps any request: if our login expired, go to the login screen; otherwise let the
+  // caller show the error.
+  const guard = useCallback(
+    async <T,>(action: () => Promise<T>): Promise<T> => {
+      try {
+        return await action();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) onSessionExpired();
+        throw err;
+      }
+    },
+    [onSessionExpired],
+  );
+
+  const refreshRooms = useCallback(async () => setRooms(await api.rooms()), []);
+
+  const createGroup = async (name: string) => {
+    const room = await guard(() => api.createRoom(name));
+    await guard(refreshRooms);
+    openRoom(room.id);
+  };
+
+  const openDm = async (username: string) => {
+    const room = await guard(() => api.openDm(username));
+    await guard(refreshRooms);
+    openRoom(room.id);
+  };
+
   const logout = async () => {
     await api.logout().catch(() => undefined);
     onLogout();
   };
 
+  const activeRoom = rooms.find((r) => r.id === activeId);
+
   return (
-    <div className="mx-auto flex h-full max-w-2xl flex-col bg-white shadow-lg dark:bg-zinc-900">
+    <div className="mx-auto flex h-full max-w-4xl flex-col bg-white shadow-lg dark:bg-zinc-900">
       <header className="flex items-center justify-between bg-violet-600 px-4 py-3 text-white">
         <h1 className="text-lg font-semibold">Chat</h1>
         <div className="flex items-center gap-3 text-sm">
@@ -55,11 +104,40 @@ export default function ChatScreen({
         </div>
       </header>
 
-      {state.status === "loading" && <p className="p-4 text-zinc-500">Loading…</p>}
-      {state.status === "error" && <p className="p-4 text-red-600">{state.message}</p>}
-      {state.status === "ready" && (
-        // key = room id, so switching rooms later starts a fresh connection and message list
-        <ChatRoom key={state.room.id} room={state.room} user={user} onSessionExpired={onSessionExpired} />
+      {load.status === "loading" && <p className="p-4 text-zinc-500">Loading…</p>}
+      {load.status === "error" && <p className="p-4 text-red-600">{load.message}</p>}
+      {load.status === "ready" && (
+        <div className="flex min-h-0 flex-1">
+          {/* Phones show EITHER the list OR the chat; wider screens show both. */}
+          <Sidebar
+            className={activeRoom ? "hidden md:flex" : "flex"}
+            rooms={rooms}
+            activeId={activeId}
+            unread={unread}
+            onSelect={openRoom}
+            onCreateGroup={createGroup}
+            onOpenDm={openDm}
+          />
+          {activeRoom ? (
+            // key = room id: switching rooms starts with a fresh draft box
+            <ChatRoom
+              key={activeRoom.id}
+              room={activeRoom}
+              title={roomLabel(activeRoom)}
+              user={user}
+              messages={messagesByRoom[activeRoom.id] ?? []}
+              status={status}
+              notice={notice}
+              onSend={(content) => send(activeRoom.id, content)}
+              onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
+              onBack={() => openRoom(null)}
+            />
+          ) : (
+            <div className="hidden flex-1 items-center justify-center text-zinc-500 md:flex">
+              Pick a chat, or start a new one.
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

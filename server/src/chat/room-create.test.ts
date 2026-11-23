@@ -29,7 +29,13 @@ const post = (who: Person, url: string, payload: unknown) =>
 
 async function myRooms(who: Person) {
   const res = await app.inject({ method: "GET", url: "/rooms", cookies: { token: who.token } });
-  return res.json().rooms as { id: string; type: string; name: string | null }[];
+  return res.json().rooms as {
+    id: string;
+    type: string;
+    name: string | null;
+    otherUsername: string | null;
+    isCreator: boolean;
+  }[];
 }
 
 async function makeGroup(owner: Person, suffix: string) {
@@ -76,8 +82,11 @@ describe("POST /rooms", () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().room.name).toBe(`${NAME_PREFIX}_club`); // trimmed + lowercased
 
-    const names = (await myRooms(alice)).map((r) => r.name);
-    expect(names).toContain(`${NAME_PREFIX}_club`);
+    const mine = await myRooms(alice);
+    const club = mine.find((r) => r.name === `${NAME_PREFIX}_club`);
+    expect(club).toBeDefined();
+    expect(club?.otherUsername).toBeNull(); // groups have no "other person"
+    expect(club?.isCreator).toBe(true);
   });
 
   it("rejects bad names", async () => {
@@ -106,7 +115,9 @@ describe("POST /rooms/:id/members (creator only)", () => {
     expect(first.statusCode).toBe(201);
     expect(first.json().added).toBe(true);
 
-    expect((await myRooms(guest)).map((r) => r.id)).toContain(roomId);
+    const guestRoom = (await myRooms(guest)).find((r) => r.id === roomId);
+    expect(guestRoom).toBeDefined();
+    expect(guestRoom?.isCreator).toBe(false); // a guest never sees the "Add person" button
 
     const again = await post(owner, `/rooms/${roomId}/members`, { username: guest.username });
     expect(again.statusCode).toBe(200);
@@ -180,9 +191,12 @@ describe("POST /dms", () => {
     const reverse = await post(hugo, "/dms", { username: gina.username });
     expect(reverse.json().room.id).toBe(roomId);
 
-    // Both of them see it in their chat list.
-    expect((await myRooms(gina)).map((r) => r.id)).toContain(roomId);
-    expect((await myRooms(hugo)).map((r) => r.id)).toContain(roomId);
+    // Both of them see it in their chat list, labelled with the OTHER person's name.
+    const ginaRoom = (await myRooms(gina)).find((r) => r.id === roomId);
+    const hugoRoom = (await myRooms(hugo)).find((r) => r.id === roomId);
+    expect(ginaRoom?.otherUsername).toBe(hugo.username);
+    expect(hugoRoom?.otherUsername).toBe(gina.username);
+    expect(ginaRoom?.name).toBeNull();
   });
 
   it("survives both people clicking 'message' at the same instant", async () => {

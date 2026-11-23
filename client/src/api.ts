@@ -1,5 +1,18 @@
 export type User = { id: string; username: string; email: string };
-export type Room = { id: string; type: "group" | "direct"; name: string | null };
+export type Room = {
+  id: string;
+  type: "group" | "direct";
+  name: string | null;
+  // DMs have no name: this is the person on the other side.
+  otherUsername: string | null;
+  isCreator: boolean;
+};
+
+// What to call a room on screen.
+export function roomLabel(room: Room): string {
+  if (room.type === "group") return `#${room.name ?? "group"}`;
+  return room.otherUsername ? `@${room.otherUsername}` : "Deleted user";
+}
 export type FieldIssue = { field: string; message: string };
 
 // Thrown for any non-2xx answer, carrying the server's explanation.
@@ -44,4 +57,10 @@ export const api = {
     ),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   rooms: () => request<{ rooms: Room[] }>("/rooms").then((r) => r.rooms),
+  createRoom: (name: string) =>
+    request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name } }).then((r) => r.room),
+  openDm: (username: string) =>
+    request<{ room: { id: string } }>("/dms", { method: "POST", body: { username } }).then((r) => r.room),
+  addMember: (roomId: string, username: string) =>
+    request<{ added: boolean }>(`/rooms/${roomId}/members`, { method: "POST", body: { username } }),
 };

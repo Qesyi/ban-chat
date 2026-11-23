@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Room, User } from "./api.ts";
-import { useChat } from "./useChat.ts";
+import type { ChatMessage } from "./types.ts";
+import type { ConnectionStatus } from "./useChat.ts";
+import InlineForm from "./InlineForm.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
 
@@ -11,15 +13,28 @@ function formatTime(iso: string) {
 
 export default function ChatRoom({
   room,
+  title,
   user,
-  onSessionExpired,
+  messages,
+  status,
+  notice,
+  onSend,
+  onAddMember,
+  onBack,
 }: {
   room: Room;
+  title: string;
   user: User;
-  onSessionExpired: () => void;
+  messages: ChatMessage[];
+  status: ConnectionStatus;
+  notice: string | null;
+  onSend: (content: string) => boolean;
+  onAddMember: (username: string) => Promise<{ added: boolean }>;
+  onBack: () => void;
 }) {
-  const { messages, status, notice, send } = useChat(room.id, onSessionExpired);
   const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [addedNote, setAddedNote] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
@@ -31,19 +46,51 @@ export default function ChatRoom({
     e.preventDefault();
     const text = draft.trim();
     if (!text) return;
-    if (send(text)) setDraft(""); // if the line is down, keep what they typed
+    if (onSend(text)) setDraft(""); // if the line is down, keep what they typed
+  };
+
+  const addPerson = async (username: string) => {
+    const result = await onAddMember(username);
+    setAddedNote(result.added ? `Added @${username}` : `@${username} is already in this group`);
+    setAdding(false);
   };
 
   const online = status === "open";
+  const canAdd = room.type === "group" && room.isCreator;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-2 text-sm dark:border-zinc-800">
-        <span className="font-medium text-zinc-900 dark:text-zinc-100">#{room.name ?? "chat"}</span>
-        <span className={online ? "text-emerald-600" : "text-amber-600"}>
-          {online ? "● Connected" : "● Reconnecting…"}
-        </span>
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2 text-sm dark:border-zinc-800">
+        <div className="flex min-w-0 items-center gap-2">
+          <button onClick={onBack} aria-label="Back to chats" className="text-violet-600 md:hidden">
+            ←
+          </button>
+          <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
+        </div>
+        <div className="flex items-center gap-3">
+          {addedNote && <span className="text-xs text-emerald-600">{addedNote}</span>}
+          {canAdd && (
+            <button
+              onClick={() => {
+                setAdding((v) => !v);
+                setAddedNote(null);
+              }}
+              className="text-violet-600 hover:underline"
+            >
+              {adding ? "Cancel" : "+ Add person"}
+            </button>
+          )}
+          <span className={online ? "text-emerald-600" : "text-amber-600"}>
+            {online ? "● Connected" : "● Reconnecting…"}
+          </span>
+        </div>
       </div>
+
+      {adding && (
+        <div className="border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
+          <InlineForm placeholder="username to add" button="Add" onSubmit={addPerson} />
+        </div>
+      )}
 
       <div className="flex-1 space-y-2 overflow-y-auto p-4">
         {messages.length === 0 && (
@@ -61,7 +108,9 @@ export default function ChatRoom({
                     : "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100")
                 }
               >
-                {!mine && <p className="text-xs font-semibold opacity-70">{m.username}</p>}
+                {!mine && room.type === "group" && (
+                  <p className="text-xs font-semibold opacity-70">{m.username}</p>
+                )}
                 <p className="break-words whitespace-pre-wrap">{m.content}</p>
                 <p className="mt-0.5 text-right text-[10px] opacity-60">{formatTime(m.createdAt)}</p>
               </div>
