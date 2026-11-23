@@ -82,7 +82,7 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             // landing in between might arrive twice (live + in history), which clients
             // de-duplicate by id. The other order could MISS a message, which is worse.
             await opts.registry.join(msg.roomId, socket);
-            send({ type: "joined", roomId: msg.roomId, history: await recentMessages(msg.roomId) });
+            send({ type: "joined", roomId: msg.roomId, history: await recentMessages(msg.roomId, user.id) });
             return;
           }
 

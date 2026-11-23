@@ -34,7 +34,7 @@ async function myRooms(who: Person) {
     type: string;
     name: string | null;
     otherUsername: string | null;
-    isCreator: boolean;
+    isOwner: boolean;
   }[];
 }
 
@@ -86,7 +86,7 @@ describe("POST /rooms", () => {
     const club = mine.find((r) => r.name === `${NAME_PREFIX}_club`);
     expect(club).toBeDefined();
     expect(club?.otherUsername).toBeNull(); // groups have no "other person"
-    expect(club?.isCreator).toBe(true);
+    expect(club?.isOwner).toBe(true);
   });
 
   it("rejects bad names", async () => {
@@ -122,7 +122,7 @@ describe("POST /rooms", () => {
   });
 });
 
-describe("POST /rooms/:id/members (creator only)", () => {
+describe("POST /rooms/:id/members (owner or admin)", () => {
   it("lets the creator add someone by username, who then sees the room; twice is fine", async () => {
     const owner = await register("owner");
     const guest = await register("guest");
@@ -134,7 +134,7 @@ describe("POST /rooms/:id/members (creator only)", () => {
 
     const guestRoom = (await myRooms(guest)).find((r) => r.id === roomId);
     expect(guestRoom).toBeDefined();
-    expect(guestRoom?.isCreator).toBe(false); // a guest never sees the "Add person" button
+    expect(guestRoom?.isOwner).toBe(false); // a guest never sees the "Add person" button
 
     const again = await post(owner, `/rooms/${roomId}/members`, { username: guest.username });
     expect(again.statusCode).toBe(200);

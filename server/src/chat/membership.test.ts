@@ -4,6 +4,7 @@ import { and, eq, inArray, like } from "drizzle-orm";
 import { buildApp } from "../app.js";
 import { db, pool } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
+import { recentMessages, saveMessage } from "./service.js";
 
 // Its own email domain and room-name prefix, so parallel test files never touch our data.
 const TEST_DOMAIN = "@members.vitest.invalid";
@@ -70,7 +71,7 @@ afterAll(async () => {
 });
 
 describe("GET /rooms/:id/members", () => {
-  it("shows members (creator marked) to members, and 404 to outsiders", async () => {
+  it("shows members (owner marked) to members, and 404 to outsiders", async () => {
     const owner = await register("lister");
     const guest = await register("listed");
     const outsider = await register("nosy");
@@ -78,10 +79,10 @@ describe("GET /rooms/:id/members", () => {
 
     const res = await get(guest, `/rooms/${roomId}/members`);
     expect(res.statusCode).toBe(200);
-    const members = res.json().members as { id: string; username: string; isCreator: boolean }[];
+    const members = res.json().members as { id: string; username: string; isOwner: boolean }[];
     expect(members.map((m) => m.username).sort()).toEqual([owner.username, guest.username].sort());
-    expect(members.find((m) => m.id === owner.id)?.isCreator).toBe(true);
-    expect(members.find((m) => m.id === guest.id)?.isCreator).toBe(false);
+    expect(members.find((m) => m.id === owner.id)?.isOwner).toBe(true);
+    expect(members.find((m) => m.id === guest.id)?.isOwner).toBe(false);
 
     expect((await get(outsider, `/rooms/${roomId}/members`)).statusCode).toBe(404);
     expect((await get(owner, "/rooms/not-a-uuid/members")).statusCode).toBe(400);
@@ -119,9 +120,10 @@ describe("DELETE /rooms/:id/members/:userId", () => {
     expect(await myRoomIds(bob)).not.toContain(roomId);
   });
 
-  it("does not let the creator leave their own group (for now)", async () => {
+  it("does not let the owner walk out while others are still in the group", async () => {
     const owner = await register("captain");
-    const roomId = await makeGroup(owner, "captain");
+    const crew = await register("crew");
+    const roomId = await makeGroup(owner, "captain", [crew]);
     const res = await del(owner, `/rooms/${roomId}/members/${owner.id}`);
     expect(res.statusCode).toBe(409);
     expect(await myRoomIds(owner)).toContain(roomId);
@@ -178,5 +180,49 @@ describe("profile about line is visible to the people you chat with", () => {
     expect((await post(owner, "/dms", { username: guest.username })).statusCode).toBe(201);
     const list = (await get(owner, "/rooms")).json().rooms as { type: string; otherAbout: string | null }[];
     expect(list.find((r) => r.type === "direct")?.otherAbout).toBe("busy");
+  });
+});
+
+describe("POST /rooms/:id/clear (clear chat for me only)", () => {
+  it("hides old messages from the one who cleared, keeps them for others, and shows new ones", async () => {
+    const ann = await register("clr_ann");
+    const ben = await register("clr_ben");
+    const roomId = await makeGroup(ann, "clear1", [ben]);
+    const say = (who: Person, content: string) =>
+      saveMessage({ roomId, userId: who.id, username: who.username, content });
+    const textFor = async (who: Person) => (await recentMessages(roomId, who.id)).map((m) => m.content);
+
+    await say(ann, "one");
+    await say(ben, "two");
+    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
+
+    expect(await textFor(ann)).toEqual([]); // her screen is empty...
+    expect(await textFor(ben)).toEqual(["one", "two"]); // ...his is untouched
+
+    await say(ben, "three");
+    expect(await textFor(ann)).toEqual(["three"]); // only NEW messages come back to her
+
+    // Clearing again (or clearing an already-empty chat) is fine, and still only affects her.
+    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
+    expect((await post(ann, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
+    expect(await textFor(ann)).toEqual([]);
+    expect(await textFor(ben)).toEqual(["one", "two", "three"]);
+    await say(ann, "four");
+    expect(await textFor(ann)).toEqual(["four"]);
+  });
+
+  it("works in a DM, and answers an outsider with 404", async () => {
+    const cat = await register("clr_cat");
+    const dan = await register("clr_dan");
+    const eve = await register("clr_eve");
+    const dm = await post(cat, "/dms", { username: dan.username });
+    const roomId = dm.json().room.id as string;
+    await saveMessage({ roomId, userId: dan.id, username: dan.username, content: "hey" });
+
+    expect((await post(eve, `/rooms/${roomId}/clear`, {})).statusCode).toBe(404);
+    expect((await post(cat, `/rooms/${roomId}/clear`, {})).statusCode).toBe(204);
+    expect(await recentMessages(roomId, cat.id)).toHaveLength(0);
+    expect(await recentMessages(roomId, dan.id)).toHaveLength(1);
+    expect((await post(cat, "/rooms/not-a-uuid/clear", {})).statusCode).toBe(400);
   });
 });

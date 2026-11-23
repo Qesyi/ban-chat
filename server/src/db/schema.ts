@@ -7,6 +7,7 @@ import {
   text,
   timestamp,
   bigserial,
+  bigint,
   index,
   primaryKey,
   check,
@@ -44,9 +45,12 @@ export const rooms = pgTable(
     // impossible for two people to end up with two separate DM rooms, even if both
     // click "message" at the same instant.
     dmKey: varchar("dm_key", { length: 73 }).unique(),
-    // Who made this group. Only they may add members (for now). NULL for rooms the system
-    // made (#general) and for DMs. If that person deletes their account the room survives.
-    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    // Who OWNS this group right now (the master key). It starts as the person who made it, and
+    // can be handed to someone else. NULL for rooms the system made (#general) and for DMs.
+    // If the owner deletes their account the room survives (admins can still run it).
+    ownerId: uuid("owner_id").references(() => users.id, { onDelete: "set null" }),
+    // Optional blurb shown under the group's name (groups only).
+    description: varchar("description", { length: 200 }),
     // True only for rooms the SYSTEM owns (#general). Nobody may leave or remove people from
     // them, and their name stays unique (see the partial index below).
     isSystem: boolean("is_system").notNull().default(false),
@@ -65,6 +69,9 @@ export const rooms = pgTable(
   ],
 );
 
+// A helper's badge. The OWNER is not stored here: it is whoever rooms.owner_id points at.
+export const memberRole = pgEnum("member_role", ["member", "admin"]);
+
 // ROOM_MEMBERS: the guest list. Who is allowed in which room.
 export const roomMembers = pgTable(
   "room_members",
@@ -76,6 +83,12 @@ export const roomMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+    // "admin" helpers may add/remove regular members and edit the group. Everyone starts as "member".
+    role: memberRole("role").notNull().default("member"),
+    // "Clear chat" (for ME only): the id of the newest message when this person pressed Clear.
+    // They only see messages with a higher id. Nothing is deleted, so everyone else keeps
+    // their history. NULL = never cleared.
+    clearedBeforeId: bigint("cleared_before_id", { mode: "number" }),
   },
   (t) => [
     // A person can be on a room's guest list only once.

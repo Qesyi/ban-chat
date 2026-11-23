@@ -36,7 +36,7 @@ export default function ChatScreen({
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
-  const { messagesByRoom, unread, status, notice, send, markRead } = useChat({
+  const { messagesByRoom, unread, status, notice, send, markRead, forgetHistory } = useChat({
     roomIds,
     activeRoomId: activeId,
     userId: user.id,
@@ -165,6 +165,23 @@ export default function ChatScreen({
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
+              onClear={async () => {
+                await guard(() => api.clearRoom(activeRoom.id));
+                forgetHistory(activeRoom.id); // don't wait for the note: empty the screen now
+              }}
+              onEditRoom={async (changes) => {
+                await guard(() => api.updateRoom(activeRoom.id, changes));
+                await guard(refreshRooms);
+              }}
+              onSetRole={(userId, role) => guard(() => api.setRole(activeRoom.id, userId, role))}
+              onTransfer={async (userId) => {
+                await guard(() => api.transferRoom(activeRoom.id, userId));
+                await guard(refreshRooms); // we are no longer the owner: the buttons change
+              }}
+              onDeleteRoom={async () => {
+                await guard(() => api.deleteRoom(activeRoom.id));
+                await guard(refreshRooms); // the room is gone: we land on #general
+              }}
               onLeave={async () => {
                 await guard(() => api.removeMember(activeRoom.id, user.id));
                 await guard(refreshRooms);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { Member, Room, User } from "./api.ts";
+import { errorText, type Member, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
@@ -23,6 +23,11 @@ export default function ChatRoom({
   onAddMember,
   loadMembers,
   onRemoveMember,
+  onClear,
+  onEditRoom,
+  onSetRole,
+  onTransfer,
+  onDeleteRoom,
   onLeave,
   onBack,
 }: {
@@ -36,6 +41,11 @@ export default function ChatRoom({
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
+  onClear: () => Promise<void>;
+  onEditRoom: (changes: { name?: string; description?: string }) => Promise<void>;
+  onSetRole: (userId: string, role: "admin" | "member") => Promise<void>;
+  onTransfer: (userId: string) => Promise<void>;
+  onDeleteRoom: () => Promise<void>;
   onLeave: () => Promise<void>;
   onBack: () => void;
 }) {
@@ -43,6 +53,8 @@ export default function ChatRoom({
   const [adding, setAdding] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [addedNote, setAddedNote] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
@@ -63,8 +75,19 @@ export default function ChatRoom({
     setAdding(false);
   };
 
+  const clearChat = async () => {
+    setClearError(null);
+    try {
+      await onClear();
+    } catch (err) {
+      setClearError(errorText(err));
+    } finally {
+      setConfirmClear(false);
+    }
+  };
+
   const online = status === "open";
-  const canAdd = room.type === "group" && room.isCreator;
+  const canAdd = room.type === "group" && room.canManage;
   // #general has everyone in it and nobody can leave it: no member panel there.
   const canSeeMembers = room.type === "group" && !room.isSystem;
 
@@ -79,6 +102,9 @@ export default function ChatRoom({
             <span className="block truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
             {room.type === "direct" && room.otherAbout && (
               <span className="block truncate text-xs text-zinc-500">{room.otherAbout}</span>
+            )}
+            {room.type === "group" && room.description && (
+              <span className="block truncate text-xs text-zinc-500">{room.description}</span>
             )}
           </div>
         </div>
@@ -95,9 +121,23 @@ export default function ChatRoom({
               {adding ? "Cancel" : "+ Add person"}
             </button>
           )}
+          {confirmClear ? (
+            <span className="flex items-center gap-2 text-xs">
+              <button onClick={clearChat} className="font-medium text-red-600 hover:underline">
+                Clear for me?
+              </button>
+              <button onClick={() => setConfirmClear(false)} className="text-zinc-500 hover:underline">
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button onClick={() => setConfirmClear(true)} className="text-violet-600 hover:underline">
+              Clear chat
+            </button>
+          )}
           {canSeeMembers && (
             <button onClick={() => setShowMembers((v) => !v)} className="text-violet-600 hover:underline">
-              {showMembers ? "Hide members" : "Members"}
+              {showMembers ? "Hide info" : "Group info"}
             </button>
           )}
           <span className={online ? "text-emerald-600" : "text-amber-600"}>
@@ -107,7 +147,17 @@ export default function ChatRoom({
       </div>
 
       {showMembers && canSeeMembers && (
-        <MembersPanel room={room} user={user} loadMembers={loadMembers} onRemove={onRemoveMember} onLeave={onLeave} />
+        <MembersPanel
+          room={room}
+          user={user}
+          loadMembers={loadMembers}
+          onRemove={onRemoveMember}
+          onEdit={onEditRoom}
+          onSetRole={onSetRole}
+          onTransfer={onTransfer}
+          onDelete={onDeleteRoom}
+          onLeave={onLeave}
+        />
       )}
 
       {adding && (
@@ -143,6 +193,12 @@ export default function ChatRoom({
         })}
         <div ref={bottomRef} />
       </div>
+
+      {clearError && (
+        <p role="alert" className="mx-4 mb-2 text-xs text-red-600">
+          {clearError}
+        </p>
+      )}
 
       {notice && (
         <div role="status" className="mx-4 mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">

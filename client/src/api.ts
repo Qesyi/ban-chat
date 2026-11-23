@@ -7,12 +7,18 @@ export type Room = {
   otherUsername: string | null;
   // DMs: the other person's "about" line.
   otherAbout: string | null;
-  isCreator: boolean;
+  // The optional blurb under a group's name.
+  description: string | null;
+  // Owner = holds the master key. canManage = owner OR admin (may add/remove people, edit the group).
+  // These only decide which buttons we show; the server checks every request anyway.
+  isOwner: boolean;
+  canManage: boolean;
   // The system room (#general): nobody can leave it.
   isSystem: boolean;
 };
 
-export type Member = { id: string; username: string; about: string; isCreator: boolean };
+export type MemberRole = "owner" | "admin" | "member";
+export type Member = { id: string; username: string; about: string; role: MemberRole; isOwner: boolean };
 
 // What to call a room on screen.
 export function roomLabel(room: Room): string {
@@ -80,6 +86,14 @@ export const api = {
   // Leaving = removing yourself.
   removeMember: (roomId: string, userId: string) =>
     request<void>(`/rooms/${roomId}/members/${userId}`, { method: "DELETE" }),
+  updateRoom: (roomId: string, changes: { name?: string; description?: string }) =>
+    request<{ room: { id: string } }>(`/rooms/${roomId}`, { method: "PATCH", body: changes }),
+  clearRoom: (roomId: string) => request<void>(`/rooms/${roomId}/clear`, { method: "POST" }),
+  deleteRoom: (roomId: string) => request<void>(`/rooms/${roomId}`, { method: "DELETE" }),
+  setRole: (roomId: string, userId: string, role: "admin" | "member") =>
+    request<void>(`/rooms/${roomId}/members/${userId}`, { method: "PATCH", body: { role } }),
+  transferRoom: (roomId: string, userId: string) =>
+    request<void>(`/rooms/${roomId}/transfer`, { method: "POST", body: { userId } }),
   addMember: (roomId: string, username: string) =>
     request<{ added: boolean }>(`/rooms/${roomId}/members`, { method: "POST", body: { username } }),
 };

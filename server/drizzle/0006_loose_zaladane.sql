@@ -1,0 +1,1 @@
+ALTER TABLE "room_members" ADD COLUMN "cleared_before_id" bigint;

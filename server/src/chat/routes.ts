@@ -2,7 +2,7 @@ import type { FastifyBaseLogger, FastifyPluginAsync } from "fastify";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
-import { roomMembers, rooms, users } from "../db/schema.js";
+import { messages, roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { userTopic, type RoomBus } from "./bus.js";
 import { validationError } from "../http-errors.js";
@@ -13,16 +13,22 @@ import {
   createRoomSchema,
   memberParamsSchema,
   roomParamsSchema,
+  setRoleSchema,
+  transferSchema,
+  updateRoomSchema,
 } from "./schemas.js";
 
+// What you are inside ONE group. The owner holds the master key, admins are helpers.
+type Role = "owner" | "admin" | "member";
+
 export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
-  // Drop a "you have a new room" note into each person's personal mailbox. BEST EFFORT: the
-  // database already holds the truth, so if Redis hiccups the room simply shows up on their next
-  // reload or reconnect. It must never turn a successful request into an error.
+  // Drop a note into each person's personal mailbox. BEST EFFORT: the database already holds the
+  // truth, so if Redis hiccups the change simply shows up on their next reload or reconnect.
+  // It must never turn a successful request into an error.
   const notifyUsers = async (
     log: FastifyBaseLogger,
     userIds: string[],
-    event: { type: "room_added" | "room_removed"; roomId: string },
+    event: { type: "room_added" | "room_removed" | "room_updated" | "room_cleared"; roomId: string },
   ) => {
     await Promise.all(
       userIds.map(async (userId) => {
@@ -39,17 +45,34 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
   // For "removed" the sweep (see sweep.ts) is the safety net if this note is ever lost.
   const notifyRoomRemoved = (log: FastifyBaseLogger, userIds: string[], roomId: string) =>
     notifyUsers(log, userIds, { type: "room_removed", roomId });
+  // "Something about this room changed (name, description, who is admin...): re-read your list."
+  const notifyRoomUpdated = (log: FastifyBaseLogger, userIds: string[], roomId: string) =>
+    notifyUsers(log, userIds, { type: "room_updated", roomId });
 
   // The room, but ONLY if `me` is on its guest list (otherwise undefined: "no such room").
+  // Also says what `me` is in there (owner / admin / member).
   const loadMyRoom = async (roomId: string, me: string) => {
     const rows = await db
-      .select({ type: rooms.type, createdBy: rooms.createdBy, isSystem: rooms.isSystem })
+      .select({
+        type: rooms.type,
+        ownerId: rooms.ownerId,
+        isSystem: rooms.isSystem,
+        memberRole: roomMembers.role,
+      })
       .from(rooms)
       .innerJoin(roomMembers, and(eq(roomMembers.roomId, rooms.id), eq(roomMembers.userId, me)))
       .where(eq(rooms.id, roomId))
       .limit(1);
-    return rows[0];
+    const row = rows[0];
+    if (!row) return undefined;
+    const role: Role = row.ownerId === me ? "owner" : row.memberRole === "admin" ? "admin" : "member";
+    return { type: row.type, ownerId: row.ownerId, isSystem: row.isSystem, role };
   };
+
+  const memberIds = async (roomId: string) =>
+    (await db.select({ userId: roomMembers.userId }).from(roomMembers).where(eq(roomMembers.roomId, roomId))).map(
+      (r) => r.userId,
+    );
 
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
   // The WHERE clause is the whole security story: only rooms where YOU are a member.
@@ -65,12 +88,14 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         id: rooms.id,
         type: rooms.type,
         name: rooms.name,
+        description: rooms.description,
         otherUsername: otherUser.username,
         otherAbout: otherUser.about,
         isSystem: rooms.isSystem,
-        // Lets the screen show "Add person" only to the one who may use it. (The server still
-        // checks on every request; this is just so we don't show a button that always fails.)
-        isCreator: sql<boolean>`coalesce(${rooms.createdBy} = ${me}, false)`,
+        // These only decide which buttons the screen shows. (The server still checks on every
+        // request; this is just so we don't show a button that always fails.)
+        isOwner: sql<boolean>`coalesce(${rooms.ownerId} = ${me}, false)`,
+        canManage: sql<boolean>`coalesce(${rooms.ownerId} = ${me} or ${roomMembers.role} = 'admin', false)`,
       })
       .from(roomMembers)
       .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
@@ -98,11 +123,11 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     }
 
     // Names are just labels, so duplicates are fine: no "name taken" error to handle.
-    // All or nothing: a room can never exist without its creator being on the guest list.
+    // All or nothing: a room can never exist without its owner being on the guest list.
     const room = await db.transaction(async (tx) => {
       const rows = await tx
         .insert(rooms)
-        .values({ type: "group", name: parsed.data.name, createdBy: userId })
+        .values({ type: "group", name: parsed.data.name, ownerId: userId })
         .returning({ id: rooms.id, type: rooms.type, name: rooms.name });
       const created = rows[0];
       if (!created) throw new Error("Insert returned no row");
@@ -113,7 +138,82 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     return reply.status(201).send({ room });
   });
 
-  // ---------- ADD SOMEONE TO A GROUP (creator only) ----------
+  // ---------- EDIT A GROUP: rename / description (owner or admin) ----------
+  app.patch("/rooms/:id", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = updateRoomSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const roomId = params.data.id;
+
+    // "No such room", "a DM" and "a room you're not in" all look the same: 404.
+    const room = await loadMyRoom(roomId, request.user.sub);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+    if (room.isSystem) return reply.status(400).send({ error: "This room can't be edited" });
+    if (room.role === "member") {
+      return reply.status(403).send({ error: "Only the owner or an admin can edit this group" });
+    }
+    if (body.data.name === GENERAL_ROOM_NAME) {
+      return reply.status(400).send(validationError([{ path: ["name"], message: "That name is reserved" }]));
+    }
+
+    const changes: { name?: string; description?: string | null } = {};
+    if (body.data.name !== undefined) changes.name = body.data.name;
+    // An empty description means "remove it".
+    if (body.data.description !== undefined) changes.description = body.data.description || null;
+
+    const rows = await db
+      .update(rooms)
+      .set(changes)
+      .where(eq(rooms.id, roomId))
+      .returning({ id: rooms.id, name: rooms.name, description: rooms.description });
+    await notifyRoomUpdated(request.log, await memberIds(roomId), roomId);
+    return { room: rows[0] };
+  });
+
+  // ---------- CLEAR THE CHAT, FOR ME ONLY (any member, groups and DMs) ----------
+  // Nothing is deleted: we only remember "this person has seen everything up to message N".
+  app.post("/rooms/:id/clear", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const roomId = params.data.id;
+    const me = request.user.sub;
+
+    if (!(await loadMyRoom(roomId, me))) return reply.status(404).send({ error: "Room not found" });
+
+    await db
+      .update(roomMembers)
+      .set({
+        clearedBeforeId: sql`coalesce((select max(${messages.id}) from ${messages} where ${messages.roomId} = ${roomId}), 0)`,
+      })
+      .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)));
+
+    // Tell my OTHER tabs to empty their screen too.
+    await notifyUsers(request.log, [me], { type: "room_cleared", roomId });
+    return reply.status(204).send();
+  });
+
+  // ---------- DELETE A GROUP FOR EVERYONE (owner only) ----------
+  app.delete("/rooms/:id", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const roomId = params.data.id;
+
+    const room = await loadMyRoom(roomId, request.user.sub);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+    if (room.isSystem) return reply.status(400).send({ error: "This room can't be deleted" });
+    if (room.role !== "owner") return reply.status(403).send({ error: "Only the owner can delete this group" });
+
+    // Remember who was in it BEFORE the guest list disappears with the room.
+    const members = await memberIds(roomId);
+    // The database cascades: the guest list and ALL messages go with the room. Permanent.
+    await db.delete(rooms).where(eq(rooms.id, roomId));
+    // "removed" is exactly what each person's screen should do: forget the room.
+    await notifyRoomRemoved(request.log, members, roomId);
+    return reply.status(204).send();
+  });
+
+  // ---------- ADD SOMEONE TO A GROUP (owner or admin) ----------
   app.post("/rooms/:id/members", { preHandler: requireAuth }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
@@ -121,24 +221,16 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (!body.success) return reply.status(400).send(validationError(body.error.issues));
 
     const roomId = params.data.id;
-    const me = request.user.sub;
-
-    const roomRows = await db
-      .select({ type: rooms.type, createdBy: rooms.createdBy })
-      .from(rooms)
-      .innerJoin(roomMembers, and(eq(roomMembers.roomId, rooms.id), eq(roomMembers.userId, me)))
-      .where(eq(rooms.id, roomId))
-      .limit(1);
-    const room = roomRows[0];
+    const room = await loadMyRoom(roomId, request.user.sub);
 
     // "No such room", "a DM" and "a room you're not in" all look the same from outside,
     // so nobody can use this endpoint to discover which rooms exist.
     if (!room || room.type !== "group") {
       return reply.status(404).send({ error: "Room not found" });
     }
-    // You ARE a member here, so telling you "creator only" leaks nothing.
-    if (room.createdBy !== me) {
-      return reply.status(403).send({ error: "Only the room's creator can add members" });
+    // You ARE a member here, so telling you "owner or admin only" leaks nothing.
+    if (room.role === "member") {
+      return reply.status(403).send({ error: "Only the owner or an admin can add members" });
     }
 
     const targetRows = await db
@@ -227,15 +319,89 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
 
     const rows = await db
-      .select({ id: users.id, username: users.username, about: users.about })
+      .select({ id: users.id, username: users.username, about: users.about, memberRole: roomMembers.role })
       .from(roomMembers)
       .innerJoin(users, eq(users.id, roomMembers.userId))
       .where(eq(roomMembers.roomId, params.data.id))
       .orderBy(roomMembers.joinedAt);
-    return { members: rows.map((m) => ({ ...m, isCreator: m.id === room.createdBy })) };
+    return {
+      members: rows.map((m) => {
+        const role: Role = m.id === room.ownerId ? "owner" : m.memberRole;
+        return { id: m.id, username: m.username, about: m.about, role, isOwner: role === "owner" };
+      }),
+    };
   });
 
-  // ---------- LEAVE A GROUP, or (creator only) REMOVE SOMEONE ----------
+  // ---------- MAKE SOMEONE AN ADMIN, OR TAKE IT BACK (owner only) ----------
+  app.patch("/rooms/:id/members/:userId", { preHandler: requireAuth }, async (request, reply) => {
+    const params = memberParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = setRoleSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const { id: roomId, userId: target } = params.data;
+
+    const room = await loadMyRoom(roomId, request.user.sub);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+    if (room.isSystem) return reply.status(400).send({ error: "This room has no admins" });
+    if (room.role !== "owner") return reply.status(403).send({ error: "Only the owner can change admins" });
+    if (target === room.ownerId) {
+      return reply.status(400).send({ error: "The owner's role can't be changed" });
+    }
+
+    const updated = await db
+      .update(roomMembers)
+      .set({ role: body.data.role })
+      .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, target)))
+      .returning({ userId: roomMembers.userId });
+    if (updated.length === 0) return reply.status(404).send({ error: "That person is not in this room" });
+
+    await notifyRoomUpdated(request.log, await memberIds(roomId), roomId);
+    return { member: { id: target, role: body.data.role } };
+  });
+
+  // ---------- HAND THE GROUP TO SOMEONE ELSE (owner only) ----------
+  app.post("/rooms/:id/transfer", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = transferSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const roomId = params.data.id;
+    const me = request.user.sub;
+    const newOwner = body.data.userId;
+
+    const room = await loadMyRoom(roomId, me);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+    if (room.isSystem) return reply.status(400).send({ error: "This room can't be handed over" });
+    if (room.role !== "owner") return reply.status(403).send({ error: "Only the owner can hand over this group" });
+    if (newOwner === me) return reply.status(400).send({ error: "You already own this group" });
+
+    // All or nothing: the group must never be left with two owners or none.
+    const ok = await db.transaction(async (tx) => {
+      const target = await tx
+        .select({ userId: roomMembers.userId })
+        .from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, newOwner)))
+        .limit(1);
+      if (target.length === 0) return false;
+      await tx.update(rooms).set({ ownerId: newOwner }).where(eq(rooms.id, roomId));
+      // The owner is not an "admin" row; the previous owner stays on as an admin.
+      await tx
+        .update(roomMembers)
+        .set({ role: "member" })
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, newOwner)));
+      await tx
+        .update(roomMembers)
+        .set({ role: "admin" })
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)));
+      return true;
+    });
+    if (!ok) return reply.status(404).send({ error: "That person is not in this room" });
+
+    await notifyRoomUpdated(request.log, await memberIds(roomId), roomId);
+    return { ownerId: newOwner };
+  });
+
+  // ---------- LEAVE A GROUP, or (owner/admin) REMOVE SOMEONE ----------
   app.delete("/rooms/:id/members/:userId", { preHandler: requireAuth }, async (request, reply) => {
     const params = memberParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
@@ -249,14 +415,38 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (room.isSystem) {
       return reply.status(400).send({ error: "Nobody can leave or be removed from this room" });
     }
+
     if (target === me) {
-      // Leaving. The creator can't, for now: the group would have no owner. (They need a way to
-      // hand over or delete the group first.)
-      if (room.createdBy === me) {
-        return reply.status(409).send({ error: "The creator can't leave their own group yet" });
+      if (room.role === "owner") {
+        // The owner can't just walk out: the group would have no owner.
+        const others = await db
+          .select({ userId: roomMembers.userId })
+          .from(roomMembers)
+          .where(and(eq(roomMembers.roomId, roomId), ne(roomMembers.userId, me)))
+          .limit(1);
+        if (others.length > 0) {
+          return reply.status(409).send({ error: "Hand the group to someone else before you leave" });
+        }
+        // They are the last one in the room: leaving closes it down.
+        await db.delete(rooms).where(eq(rooms.id, roomId));
+        await notifyRoomRemoved(request.log, [me], roomId);
+        return reply.status(204).send();
       }
-    } else if (room.createdBy !== me) {
-      return reply.status(403).send({ error: "Only the room's creator can remove members" });
+    } else {
+      if (room.role === "member") {
+        return reply.status(403).send({ error: "Only the owner or an admin can remove members" });
+      }
+      const targetRows = await db
+        .select({ memberRole: roomMembers.role })
+        .from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, target)))
+        .limit(1);
+      const targetRow = targetRows[0];
+      if (!targetRow) return reply.status(404).send({ error: "That person is not in this room" });
+      // Admins are helpers, not bosses: they can only remove regular members.
+      if (room.role === "admin" && (target === room.ownerId || targetRow.memberRole === "admin")) {
+        return reply.status(403).send({ error: "Admins can only remove regular members" });
+      }
     }
 
     const removed = await db

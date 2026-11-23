@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { messages, roomMembers, users } from "../db/schema.js";
 
@@ -40,9 +40,21 @@ export async function saveMessage(input: {
   return { ...input, id: row.id, createdAt: row.createdAt.toISOString() };
 }
 
-// Newest N messages, returned oldest-first so a screen can render them top to bottom.
+// Newest N messages THIS PERSON may see, returned oldest-first so a screen can render them top to
+// bottom. "May see" = newer than the point where they last pressed "Clear chat" (if ever).
 // Uses the (roomId, id) index we built in Phase 2.
-export async function recentMessages(roomId: string, limit = HISTORY_LIMIT): Promise<ChatMessage[]> {
+export async function recentMessages(
+  roomId: string,
+  userId: string,
+  limit = HISTORY_LIMIT,
+): Promise<ChatMessage[]> {
+  const markerRows = await db
+    .select({ clearedBeforeId: roomMembers.clearedBeforeId })
+    .from(roomMembers)
+    .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)))
+    .limit(1);
+  const clearedBefore = markerRows[0]?.clearedBeforeId ?? 0;
+
   const rows = await db
     .select({
       id: messages.id,
@@ -54,7 +66,7 @@ export async function recentMessages(roomId: string, limit = HISTORY_LIMIT): Pro
     })
     .from(messages)
     .innerJoin(users, eq(users.id, messages.userId))
-    .where(eq(messages.roomId, roomId))
+    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore)))
     .orderBy(desc(messages.id))
     .limit(limit);
   return rows.reverse().map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));

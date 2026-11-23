@@ -321,7 +321,57 @@ describe("removing people from a group, live", () => {
     expect(left.statusCode).toBe(204);
     expect(await yuri.next()).toEqual({ type: "room_removed", roomId });
 
+    // With someone else in the room again, the owner still can't walk out.
+    await postAs(serverA, xena.token, `/rooms/${roomId}/members`, { username: yuri.username });
+    await yuri.next(); // "room_added" again
     const creatorLeaves = await deleteAs(serverA, xena.token, `/rooms/${roomId}/members/${xena.userId}`);
     expect(creatorLeaves.statusCode).toBe(409);
+  });
+});
+
+const patchAs = (app: App, token: string, url: string, payload: object) =>
+  app.inject({ method: "PATCH", url, payload, cookies: { token } });
+
+describe("editing and deleting a group, live", () => {
+  it("everyone hears about a rename, and a deleted group vanishes from everyone's screen", async () => {
+    const zed = await connectTo(serverA, "zed");
+    const amy = await connectTo(serverB, "amy");
+
+    const made = await postAs(serverA, zed.token, "/rooms", { name: `${ROOM_NAME}_ed1` });
+    const roomId = made.json().room.id as string;
+    await zed.next(); // his own "room_added"
+    await postAs(serverA, zed.token, `/rooms/${roomId}/members`, { username: amy.username });
+    await amy.next(); // her "room_added"
+    await join(zed, roomId);
+    await join(amy, roomId);
+    await waitForListeners(roomId, 2);
+
+    const renamed = await patchAs(serverA, zed.token, `/rooms/${roomId}`, { name: `${ROOM_NAME}_ed1b` });
+    expect(renamed.statusCode).toBe(200);
+    expect(await amy.next()).toEqual({ type: "room_updated", roomId });
+    expect(await zed.next()).toEqual({ type: "room_updated", roomId }); // his other tabs too
+
+    const gone = await deleteAs(serverA, zed.token, `/rooms/${roomId}`);
+    expect(gone.statusCode).toBe(204);
+    expect(await amy.next()).toEqual({ type: "room_removed", roomId });
+    expect(await zed.next()).toEqual({ type: "room_removed", roomId });
+    await waitForListeners(roomId, 0); // both servers hung up on the dead room
+  });
+
+  it("clearing a chat tells only your own other tabs, not the other people", async () => {
+    const cleo = await connectTo(serverA, "cleo");
+    const dax = await connectTo(serverB, "dax");
+
+    const made = await postAs(serverA, cleo.token, "/rooms", { name: `${ROOM_NAME}_cl1` });
+    const roomId = made.json().room.id as string;
+    await cleo.next(); // her own "room_added"
+    await postAs(serverA, cleo.token, `/rooms/${roomId}/members`, { username: dax.username });
+    await dax.next(); // his "room_added"
+
+    const cleared = await postAs(serverA, cleo.token, `/rooms/${roomId}/clear`, {});
+    expect(cleared.statusCode).toBe(204);
+    expect(await cleo.next()).toEqual({ type: "room_cleared", roomId });
+    await sleep(300);
+    expect(dax.inbox).toHaveLength(0);
   });
 });

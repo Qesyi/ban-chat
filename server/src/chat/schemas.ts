@@ -11,6 +11,15 @@ const roomName = z
 const username = z.string().trim().toLowerCase().min(1, "Username is required").max(32);
 
 export const createRoomSchema = z.object({ name: roomName });
+// Editing a group: send only what you want to change. An empty description clears it.
+export const updateRoomSchema = z
+  .object({
+    name: roomName.optional(),
+    description: z.string().trim().max(200, "Description must be at most 200 characters").optional(),
+  })
+  .refine((v) => v.name !== undefined || v.description !== undefined, { message: "Nothing to change" });
+export const setRoleSchema = z.object({ role: z.enum(["member", "admin"]) });
+export const transferSchema = z.object({ userId: z.uuid() });
 export const addMemberSchema = z.object({ username });
 export const createDmSchema = z.object({ username });
 export const roomParamsSchema = z.object({ id: z.uuid() });

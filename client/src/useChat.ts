@@ -10,6 +10,8 @@ type ServerMessage =
   | { type: "message"; message: ChatMessage }
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
+  | { type: "room_updated"; roomId: string } // a room's name, description or admins changed
+  | { type: "room_cleared"; roomId: string } // I cleared this chat (maybe in another tab)
   | { type: "error"; code: string; message: string };
 
 function parseServerMessage(data: unknown): ServerMessage | null {
@@ -91,6 +93,12 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
 
   // A new room appeared (we created it, or opened a DM): join it on the existing connection.
   const roomKey = roomIds.join(",");
+  // "Clear chat": empty this room's screen on our side (the server remembers it for next time).
+  const forgetHistory = useCallback((roomId: string) => {
+    setMessagesByRoom((prev) => ({ ...prev, [roomId]: [] }));
+    setUnread((prev) => (prev[roomId] ? { ...prev, [roomId]: 0 } : prev));
+  }, []);
+
   useEffect(() => {
     roomIdsRef.current = roomIds;
     // Forget rooms we're no longer in, so that if we're added back later we join them again.
@@ -145,7 +153,11 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
             break;
           }
           case "room_added":
+          case "room_updated":
             roomsChangedRef.current();
+            break;
+          case "room_cleared":
+            forgetHistory(msg.roomId);
             break;
           case "room_removed": {
             // The server has already stopped sending us this room. Forget it on our side too.
@@ -162,7 +174,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
               return next;
             });
             roomsChangedRef.current(); // re-read the list: the room disappears from the sidebar
-            showNotice("You are no longer a member of a group you were in.");
+            showNotice("A group you were in is no longer available.");
             break;
           }
           case "error":
@@ -199,7 +211,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [joinPending, showNotice]);
+  }, [joinPending, showNotice, forgetHistory]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
   const send = useCallback((roomId: string, content: string): boolean => {
@@ -214,5 +226,5 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     setUnread((prev) => (prev[roomId] ? { ...prev, [roomId]: 0 } : prev));
   }, []);
 
-  return { messagesByRoom, unread, status, notice, send, markRead };
+  return { messagesByRoom, unread, status, notice, send, markRead, forgetHistory };
 }

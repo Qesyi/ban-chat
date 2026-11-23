@@ -36,6 +36,20 @@
       "when": 1795416584342,
       "tag": "0004_warm_romulus",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795418593541,
+      "tag": "0005_warm_lockheed",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795419263349,
+      "tag": "0006_loose_zaladane",
+      "breakpoints": true
     }
   ]
 }
