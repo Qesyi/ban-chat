@@ -9,6 +9,7 @@ import { wsRoutes } from "./ws/routes.js";
 import { roomRoutes } from "./chat/routes.js";
 import { RoomBus } from "./chat/bus.js";
 import { createRegistry } from "./chat/registry.js";
+import { registerMembershipSweep } from "./chat/sweep.js";
 import { registerHeartbeat } from "./ws/heartbeat.js";
 import { DEFAULT_MESSAGE_LIMIT, type MessageLimit } from "./ws/token-bucket.js";
 
@@ -19,6 +20,8 @@ export type AppOptions = {
   heartbeatIntervalMs?: number;
   // How fast one WebSocket connection may send messages. Tests can tighten it.
   wsMessageLimit?: MessageLimit;
+  // How often to double-check that everyone we send room messages to is still on the guest list.
+  membershipSweepMs?: number;
 };
 
 // In tests we fire many requests from one address, so the default is effectively "off".
@@ -49,6 +52,7 @@ export function buildApp(options: AppOptions = {}) {
     log: app.log,
   });
   const registry = createRegistry(bus);
+  registerMembershipSweep(app, registry, options.membershipSweepMs ?? 60_000);
   app.addHook("onReady", async () => {
     await bus.ping(); // fail fast if Redis is down
   });

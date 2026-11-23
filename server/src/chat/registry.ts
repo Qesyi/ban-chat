@@ -1,6 +1,29 @@
 import type { WebSocket } from "ws";
 import { roomTopic, userTopic, type RoomBus } from "./bus.js";
 
+const ROOM_PREFIX = roomTopic("");
+const USER_PREFIX = userTopic("");
+
+// If this mailbox note says "you were removed from room X", return X.
+function removedRoomId(text: string): string | null {
+  try {
+    const note: unknown = JSON.parse(text);
+    if (
+      typeof note === "object" &&
+      note !== null &&
+      "type" in note &&
+      note.type === "room_removed" &&
+      "roomId" in note &&
+      typeof note.roomId === "string"
+    ) {
+      return note.roomId;
+    }
+  } catch {
+    // not JSON: nothing to act on
+  }
+  return null;
+}
+
 // One registry PER APP (per server), not one global. That is what lets a test start two apps
 // in one process and treat them as two separate servers.
 //
@@ -11,13 +34,8 @@ export function createRegistry(bus: RoomBus) {
   const listeners = new Map<string, Set<WebSocket>>();
   // topic -> the subscription for it (shared by everyone starting to listen at the same time)
   const subscriptions = new Map<string, Promise<void>>();
-
-  // Redis hands us a copy of every message for topics we're subscribed to. Pass it on as-is.
-  bus.onMessage((topic, text) => {
-    for (const socket of listeners.get(topic) ?? []) {
-      if (socket.readyState === socket.OPEN) socket.send(text);
-    }
-  });
+  // Whose connection is this? (Needed to cut off the right person when they're removed.)
+  const socketUser = new WeakMap<WebSocket, string>();
 
   function leaveTopic(topic: string, socket: WebSocket) {
     const set = listeners.get(topic);
@@ -29,6 +47,23 @@ export function createRegistry(bus: RoomBus) {
       void bus.unsubscribe(topic); // last one out turns off the radio
     }
   }
+
+  // Redis hands us a copy of every message for topics we're subscribed to. Pass it on as-is...
+  bus.onMessage((topic, text) => {
+    const sockets = listeners.get(topic);
+    if (!sockets) return;
+
+    // ...except that "you were removed from a room" is acted on RIGHT HERE, on the server. We
+    // don't trust the browser to stop listening: we stop sending it that room's messages.
+    if (topic.startsWith(USER_PREFIX)) {
+      const roomId = removedRoomId(text);
+      if (roomId) for (const socket of sockets) leaveTopic(roomTopic(roomId), socket);
+    }
+
+    for (const socket of sockets) {
+      if (socket.readyState === socket.OPEN) socket.send(text);
+    }
+  });
 
   // Resolves only once this server is really listening on Redis, so the caller can safely carry
   // on (e.g. load history) without missing anything.
@@ -56,14 +91,48 @@ export function createRegistry(bus: RoomBus) {
     }
   }
 
+  // Every (person, room) pair currently being listened to on THIS server. The membership
+  // sweep checks these against the database.
+  function snapshot() {
+    const pairs: { userId: string; roomId: string }[] = [];
+    for (const [topic, sockets] of listeners) {
+      if (!topic.startsWith(ROOM_PREFIX)) continue;
+      const roomId = topic.slice(ROOM_PREFIX.length);
+      const seen = new Set<string>();
+      for (const socket of sockets) {
+        const userId = socketUser.get(socket);
+        if (userId && !seen.has(userId)) {
+          seen.add(userId);
+          pairs.push({ userId, roomId });
+        }
+      }
+    }
+    return pairs;
+  }
+
+  // Cut this person's connections off from this room, and tell them so.
+  function evict(userId: string, roomId: string) {
+    const topic = roomTopic(roomId);
+    for (const socket of [...(listeners.get(topic) ?? [])]) {
+      if (socketUser.get(socket) !== userId) continue;
+      leaveTopic(topic, socket);
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "room_removed", roomId }));
+    }
+  }
+
   return {
     join: (roomId: string, socket: WebSocket) => joinTopic(roomTopic(roomId), socket),
     leave: (roomId: string, socket: WebSocket) => leaveTopic(roomTopic(roomId), socket),
     // This connection wants its owner's personal notes (e.g. "you were added to a group").
-    listenUser: (userId: string, socket: WebSocket) => joinTopic(userTopic(userId), socket),
+    listenUser: (userId: string, socket: WebSocket) => {
+      socketUser.set(socket, userId); // remember whose it is BEFORE anything can await
+      return joinTopic(userTopic(userId), socket);
+    },
     leaveAll(socket: WebSocket) {
       for (const topic of [...listeners.keys()]) leaveTopic(topic, socket);
     },
+    snapshot,
+    evict,
   };
 }
 

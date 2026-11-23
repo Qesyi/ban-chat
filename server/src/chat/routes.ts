@@ -7,22 +7,48 @@ import { requireAuth } from "../auth/guard.js";
 import { userTopic, type RoomBus } from "./bus.js";
 import { validationError } from "../http-errors.js";
 import { GENERAL_ROOM_NAME } from "./general.js";
-import { addMemberSchema, createDmSchema, createRoomSchema, roomParamsSchema } from "./schemas.js";
+import {
+  addMemberSchema,
+  createDmSchema,
+  createRoomSchema,
+  memberParamsSchema,
+  roomParamsSchema,
+} from "./schemas.js";
 
 export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
   // Drop a "you have a new room" note into each person's personal mailbox. BEST EFFORT: the
   // database already holds the truth, so if Redis hiccups the room simply shows up on their next
   // reload or reconnect. It must never turn a successful request into an error.
-  const notifyRoomAdded = async (log: FastifyBaseLogger, userIds: string[], roomId: string) => {
+  const notifyUsers = async (
+    log: FastifyBaseLogger,
+    userIds: string[],
+    event: { type: "room_added" | "room_removed"; roomId: string },
+  ) => {
     await Promise.all(
       userIds.map(async (userId) => {
         try {
-          await opts.bus.publish(userTopic(userId), { type: "room_added", roomId });
+          await opts.bus.publish(userTopic(userId), event);
         } catch (err) {
-          log.warn({ err }, "failed to publish room_added");
+          log.warn({ err, event: event.type }, "failed to publish mailbox note");
         }
       }),
     );
+  };
+  const notifyRoomAdded = (log: FastifyBaseLogger, userIds: string[], roomId: string) =>
+    notifyUsers(log, userIds, { type: "room_added", roomId });
+  // For "removed" the sweep (see sweep.ts) is the safety net if this note is ever lost.
+  const notifyRoomRemoved = (log: FastifyBaseLogger, userIds: string[], roomId: string) =>
+    notifyUsers(log, userIds, { type: "room_removed", roomId });
+
+  // The room, but ONLY if `me` is on its guest list (otherwise undefined: "no such room").
+  const loadMyRoom = async (roomId: string, me: string) => {
+    const rows = await db
+      .select({ type: rooms.type, createdBy: rooms.createdBy, isSystem: rooms.isSystem })
+      .from(rooms)
+      .innerJoin(roomMembers, and(eq(roomMembers.roomId, rooms.id), eq(roomMembers.userId, me)))
+      .where(eq(rooms.id, roomId))
+      .limit(1);
+    return rows[0];
   };
 
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
@@ -40,6 +66,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         type: rooms.type,
         name: rooms.name,
         otherUsername: otherUser.username,
+        isSystem: rooms.isSystem,
         // Lets the screen show "Add person" only to the one who may use it. (The server still
         // checks on every request; this is just so we don't show a button that always fails.)
         isCreator: sql<boolean>`coalesce(${rooms.createdBy} = ${me}, false)`,
@@ -188,5 +215,58 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (created) await notifyRoomAdded(request.log, [me, target.id], room.id);
 
     return reply.status(created ? 201 : 200).send({ room });
+  });
+
+  // ---------- WHO IS IN THIS GROUP? (members only) ----------
+  app.get("/rooms/:id/members", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+
+    const room = await loadMyRoom(params.data.id, request.user.sub);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+
+    const rows = await db
+      .select({ id: users.id, username: users.username })
+      .from(roomMembers)
+      .innerJoin(users, eq(users.id, roomMembers.userId))
+      .where(eq(roomMembers.roomId, params.data.id))
+      .orderBy(roomMembers.joinedAt);
+    return { members: rows.map((m) => ({ ...m, isCreator: m.id === room.createdBy })) };
+  });
+
+  // ---------- LEAVE A GROUP, or (creator only) REMOVE SOMEONE ----------
+  app.delete("/rooms/:id/members/:userId", { preHandler: requireAuth }, async (request, reply) => {
+    const params = memberParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const { id: roomId, userId: target } = params.data;
+    const me = request.user.sub;
+
+    // Outsiders, unknown rooms and DMs all look the same: 404.
+    const room = await loadMyRoom(roomId, me);
+    if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
+
+    if (room.isSystem) {
+      return reply.status(400).send({ error: "Nobody can leave or be removed from this room" });
+    }
+    if (target === me) {
+      // Leaving. The creator can't, for now: the group would have no owner. (They need a way to
+      // hand over or delete the group first.)
+      if (room.createdBy === me) {
+        return reply.status(409).send({ error: "The creator can't leave their own group yet" });
+      }
+    } else if (room.createdBy !== me) {
+      return reply.status(403).send({ error: "Only the room's creator can remove members" });
+    }
+
+    const removed = await db
+      .delete(roomMembers)
+      .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, target)))
+      .returning({ userId: roomMembers.userId });
+    if (removed.length === 0) return reply.status(404).send({ error: "That person is not in this room" });
+
+    // The database is changed FIRST (that is the real removal). The note makes it instant, and
+    // also tells the person's other tabs if they left.
+    await notifyRoomRemoved(request.log, [target], roomId);
+    return reply.status(204).send();
   });
 };

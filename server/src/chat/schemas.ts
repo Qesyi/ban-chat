@@ -14,3 +14,4 @@ export const createRoomSchema = z.object({ name: roomName });
 export const addMemberSchema = z.object({ username });
 export const createDmSchema = z.object({ username });
 export const roomParamsSchema = z.object({ id: z.uuid() });
+export const memberParamsSchema = z.object({ id: z.uuid(), userId: z.uuid() });

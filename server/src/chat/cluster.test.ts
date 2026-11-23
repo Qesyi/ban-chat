@@ -238,3 +238,90 @@ describe("personal mailboxes (live 'you were added' notes)", () => {
     await waitForMailboxListeners(quinn.userId, 0);
   });
 });
+
+const deleteAs = (app: App, token: string, url: string) =>
+  app.inject({ method: "DELETE", url, cookies: { token } });
+
+describe("removing people from a group, live", () => {
+  it("a removed person stops hearing the room at once, even on another server", async () => {
+    const rita = await connectTo(serverA, "rita");
+    const sam = await connectTo(serverB, "sam");
+
+    const made = await postAs(serverA, rita.token, "/rooms", { name: `${ROOM_NAME}_rm1` });
+    const roomId = made.json().room.id as string;
+    await rita.next(); // her own "room_added"
+    await postAs(serverA, rita.token, `/rooms/${roomId}/members`, { username: sam.username });
+    await sam.next(); // his "room_added"
+    await join(rita, roomId);
+    await join(sam, roomId);
+    await waitForListeners(roomId, 2); // both servers are listening
+
+    const res = await deleteAs(serverA, rita.token, `/rooms/${roomId}/members/${sam.userId}`);
+    expect(res.statusCode).toBe(204);
+    expect(await sam.next()).toEqual({ type: "room_removed", roomId });
+    await waitForListeners(roomId, 1); // server B has no one left in the room, so it hung up
+
+    // The room goes on without him: he hears nothing...
+    rita.sendJson({ type: "send", roomId, content: "still here?" });
+    expect((await rita.next()).message.content).toBe("still here?");
+    await sleep(300);
+    expect(sam.inbox).toHaveLength(0);
+
+    // ...and can't speak in it either.
+    sam.sendJson({ type: "send", roomId, content: "let me back in" });
+    expect(await sam.next()).toMatchObject({ type: "error", code: "not_a_member" });
+  });
+
+  it("the safety-net sweep cuts off a connection whose 'removed' note was lost", async () => {
+    // A third server that sweeps every 100 ms (the real one does it every 60 s).
+    const sweeper = buildApp({ membershipSweepMs: 100 });
+    await sweeper.ready();
+    try {
+      const vera = await connectTo(serverA, "vera");
+      const walt = await connectTo(sweeper, "walt");
+
+      const made = await postAs(serverA, vera.token, "/rooms", { name: `${ROOM_NAME}_rm2` });
+      const roomId = made.json().room.id as string;
+      await vera.next();
+      await postAs(serverA, vera.token, `/rooms/${roomId}/members`, { username: walt.username });
+      await walt.next(); // "room_added"
+      await join(vera, roomId);
+      await join(walt, roomId);
+      await waitForListeners(roomId, 2);
+
+      // Simulate a LOST note: remove him straight in the database, skipping the endpoint.
+      await db
+        .delete(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, walt.userId)));
+
+      expect(await walt.next()).toEqual({ type: "room_removed", roomId }); // told by the sweep
+      await waitForListeners(roomId, 1);
+
+      vera.sendJson({ type: "send", roomId, content: "anyone there?" });
+      await vera.next();
+      await sleep(300);
+      expect(walt.inbox).toHaveLength(0);
+    } finally {
+      await sweeper.close();
+    }
+  });
+
+  it("leaving tells your other tabs, and the creator cannot leave", async () => {
+    const xena = await connectTo(serverA, "xena");
+    const yuri = await connectTo(serverB, "yuri");
+
+    const made = await postAs(serverA, xena.token, "/rooms", { name: `${ROOM_NAME}_rm3` });
+    const roomId = made.json().room.id as string;
+    await xena.next();
+    await postAs(serverA, xena.token, `/rooms/${roomId}/members`, { username: yuri.username });
+    await yuri.next();
+    await join(yuri, roomId);
+
+    const left = await deleteAs(serverB, yuri.token, `/rooms/${roomId}/members/${yuri.userId}`);
+    expect(left.statusCode).toBe(204);
+    expect(await yuri.next()).toEqual({ type: "room_removed", roomId });
+
+    const creatorLeaves = await deleteAs(serverA, xena.token, `/rooms/${roomId}/members/${xena.userId}`);
+    expect(creatorLeaves.statusCode).toBe(409);
+  });
+});
