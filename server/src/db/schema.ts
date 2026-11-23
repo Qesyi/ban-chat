@@ -37,6 +37,9 @@ export const rooms = pgTable(
     // impossible for two people to end up with two separate DM rooms, even if both
     // click "message" at the same instant.
     dmKey: varchar("dm_key", { length: 73 }).unique(),
+    // Who made this group. Only they may add members (for now). NULL for rooms the system
+    // made (#general) and for DMs. If that person deletes their account the room survives.
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

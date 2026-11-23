@@ -8,6 +8,7 @@ import { ensureGeneralRoom } from "../chat/general.js";
 import { loginSchema, registerSchema } from "./schemas.js";
 import { clearAuthCookie, setAuthCookie } from "./cookies.js";
 import { requireAuth } from "./guard.js";
+import { isUniqueViolation, validationError } from "../http-errors.js";
 
 // Settings handed to us by app.ts (so tests can change the limit).
 type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string } };
@@ -20,19 +21,6 @@ const BCRYPT_ROUNDS = env.NODE_ENV === "test" ? 4 : 12;
 // doesn't exist, we still compare against this, so "no such user" takes the same
 // time as "wrong password" and attackers can't tell the difference by timing.
 const DUMMY_HASH = await bcrypt.hash("not-a-real-password", BCRYPT_ROUNDS);
-
-// Drizzle wraps database errors; the original pg error lives in `.cause`.
-function isUniqueViolation(err: unknown): boolean {
-  const e = ((err as { cause?: unknown })?.cause ?? err) as { code?: string };
-  return e?.code === "23505"; // Postgres code for "unique constraint violated"
-}
-
-function validationError(issues: { path: PropertyKey[]; message: string }[]) {
-  return {
-    error: "Invalid input",
-    issues: issues.map((i) => ({ field: i.path.join("."), message: i.message })),
-  };
-}
 
 export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opts) => {
   // ---------- REGISTER ----------

@@ -1,8 +1,10 @@
 import type { FastifyPluginAsync } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { roomMembers, rooms } from "../db/schema.js";
+import { roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
+import { isUniqueViolation, validationError } from "../http-errors.js";
+import { addMemberSchema, createDmSchema, createRoomSchema, roomParamsSchema } from "./schemas.js";
 
 export const roomRoutes: FastifyPluginAsync = async (app) => {
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
@@ -15,5 +17,133 @@ export const roomRoutes: FastifyPluginAsync = async (app) => {
       .where(eq(roomMembers.userId, request.user.sub))
       .orderBy(rooms.createdAt);
     return { rooms: rows };
+  });
+
+  // ---------- CREATE A GROUP ----------
+  app.post("/rooms", { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = createRoomSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send(validationError(parsed.error.issues));
+    const userId = request.user.sub;
+
+    try {
+      // All or nothing: a room can never exist without its creator being on the guest list.
+      const room = await db.transaction(async (tx) => {
+        const rows = await tx
+          .insert(rooms)
+          .values({ type: "group", name: parsed.data.name, createdBy: userId })
+          .returning({ id: rooms.id, type: rooms.type, name: rooms.name });
+        const created = rows[0];
+        if (!created) throw new Error("Insert returned no row");
+        await tx.insert(roomMembers).values({ roomId: created.id, userId });
+        return created;
+      });
+      return reply.status(201).send({ room });
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        return reply.status(409).send({ error: "That room name is already taken" });
+      }
+      throw err;
+    }
+  });
+
+  // ---------- ADD SOMEONE TO A GROUP (creator only) ----------
+  app.post("/rooms/:id/members", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = addMemberSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+
+    const roomId = params.data.id;
+    const me = request.user.sub;
+
+    const roomRows = await db
+      .select({ type: rooms.type, createdBy: rooms.createdBy })
+      .from(rooms)
+      .innerJoin(roomMembers, and(eq(roomMembers.roomId, rooms.id), eq(roomMembers.userId, me)))
+      .where(eq(rooms.id, roomId))
+      .limit(1);
+    const room = roomRows[0];
+
+    // "No such room", "a DM" and "a room you're not in" all look the same from outside,
+    // so nobody can use this endpoint to discover which rooms exist.
+    if (!room || room.type !== "group") {
+      return reply.status(404).send({ error: "Room not found" });
+    }
+    // You ARE a member here, so telling you "creator only" leaks nothing.
+    if (room.createdBy !== me) {
+      return reply.status(403).send({ error: "Only the room's creator can add members" });
+    }
+
+    const targetRows = await db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .where(eq(users.username, body.data.username))
+      .limit(1);
+    const target = targetRows[0];
+    if (!target) return reply.status(404).send({ error: "User not found" });
+
+    // Adding someone who is already in is fine, not an error.
+    const inserted = await db
+      .insert(roomMembers)
+      .values({ roomId, userId: target.id })
+      .onConflictDoNothing()
+      .returning({ userId: roomMembers.userId });
+
+    return reply.status(inserted.length > 0 ? 201 : 200).send({
+      member: { id: target.id, username: target.username },
+      added: inserted.length > 0,
+    });
+  });
+
+  // ---------- START (OR REOPEN) A DIRECT MESSAGE ----------
+  app.post("/dms", { preHandler: requireAuth }, async (request, reply) => {
+    const body = createDmSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const me = request.user.sub;
+
+    const targetRows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, body.data.username))
+      .limit(1);
+    const target = targetRows[0];
+    if (!target) return reply.status(404).send({ error: "User not found" });
+    if (target.id === me) return reply.status(400).send({ error: "You can't message yourself" });
+
+    // Same key no matter who starts it: sort the two ids. The UNIQUE column then guarantees
+    // one DM room per pair, even if both people click "message" at the same instant.
+    const dmKey = [me, target.id].sort().join(":");
+
+    const { room, created } = await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(rooms)
+        .values({ type: "direct", dmKey })
+        .onConflictDoNothing({ target: rooms.dmKey })
+        .returning({ id: rooms.id });
+
+      let roomId = inserted[0]?.id;
+      if (!roomId) {
+        // Lost the race, or it already existed: use the existing one.
+        const existing = await tx
+          .select({ id: rooms.id })
+          .from(rooms)
+          .where(eq(rooms.dmKey, dmKey))
+          .limit(1);
+        roomId = existing[0]?.id;
+      }
+      if (!roomId) throw new Error("DM room is missing");
+
+      await tx
+        .insert(roomMembers)
+        .values([
+          { roomId, userId: me },
+          { roomId, userId: target.id },
+        ])
+        .onConflictDoNothing();
+
+      return { room: { id: roomId, type: "direct" as const, name: null }, created: inserted.length > 0 };
+    });
+
+    return reply.status(created ? 201 : 200).send({ room });
   });
 };
