@@ -19,7 +19,16 @@ export default function ChatScreen({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
 
-  const refreshRooms = useCallback(async () => setRooms(await api.rooms()), []);
+  const refreshRooms = useCallback(async () => {
+    const list = await api.rooms();
+    setRooms(list);
+    // If the room on screen is gone (we left, or were removed), move to #general instead of
+    // showing a room we can no longer use. (null = "showing the list" on a phone: leave it.)
+    setActiveId((current) => {
+      if (current === null || list.some((r) => r.id === current)) return current;
+      return (list.find((r) => r.isSystem) ?? list[0])?.id ?? null;
+    });
+  }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
   const { messagesByRoom, unread, status, notice, send, markRead } = useChat({
@@ -135,6 +144,12 @@ export default function ChatScreen({
               notice={notice}
               onSend={(content) => send(activeRoom.id, content)}
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
+              loadMembers={() => guard(() => api.members(activeRoom.id))}
+              onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
+              onLeave={async () => {
+                await guard(() => api.removeMember(activeRoom.id, user.id));
+                await guard(refreshRooms);
+              }}
               onBack={() => openRoom(null)}
             />
           ) : (

@@ -1,12 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { ApiError } from "./api.ts";
-
-// Prefer the specific reason ("3-32 characters...") over the generic "Invalid input".
-function errorText(err: unknown): string {
-  if (err instanceof ApiError) return err.issues[0]?.message ?? err.message;
-  return "Something went wrong. Try again.";
-}
+import { errorText } from "./api.ts";
 
 // One text box + button that runs an async action and shows what went wrong, if anything.
 export default function InlineForm({

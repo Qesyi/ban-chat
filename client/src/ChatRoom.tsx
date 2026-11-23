@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { Room, User } from "./api.ts";
+import type { Member, Room, User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
+import MembersPanel from "./MembersPanel.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
 
@@ -20,6 +21,9 @@ export default function ChatRoom({
   notice,
   onSend,
   onAddMember,
+  loadMembers,
+  onRemoveMember,
+  onLeave,
   onBack,
 }: {
   room: Room;
@@ -30,10 +34,14 @@ export default function ChatRoom({
   notice: string | null;
   onSend: (content: string) => boolean;
   onAddMember: (username: string) => Promise<{ added: boolean }>;
+  loadMembers: () => Promise<Member[]>;
+  onRemoveMember: (userId: string) => Promise<void>;
+  onLeave: () => Promise<void>;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
   const [addedNote, setAddedNote] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -57,6 +65,8 @@ export default function ChatRoom({
 
   const online = status === "open";
   const canAdd = room.type === "group" && room.isCreator;
+  // #general has everyone in it and nobody can leave it: no member panel there.
+  const canSeeMembers = room.type === "group" && !room.isSystem;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -80,11 +90,20 @@ export default function ChatRoom({
               {adding ? "Cancel" : "+ Add person"}
             </button>
           )}
+          {canSeeMembers && (
+            <button onClick={() => setShowMembers((v) => !v)} className="text-violet-600 hover:underline">
+              {showMembers ? "Hide members" : "Members"}
+            </button>
+          )}
           <span className={online ? "text-emerald-600" : "text-amber-600"}>
             {online ? "● Connected" : "● Reconnecting…"}
           </span>
         </div>
       </div>
+
+      {showMembers && canSeeMembers && (
+        <MembersPanel room={room} user={user} loadMembers={loadMembers} onRemove={onRemoveMember} onLeave={onLeave} />
+      )}
 
       {adding && (
         <div className="border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">

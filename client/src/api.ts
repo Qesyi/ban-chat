@@ -6,7 +6,11 @@ export type Room = {
   // DMs have no name: this is the person on the other side.
   otherUsername: string | null;
   isCreator: boolean;
+  // The system room (#general): nobody can leave it.
+  isSystem: boolean;
 };
+
+export type Member = { id: string; username: string; isCreator: boolean };
 
 // What to call a room on screen.
 export function roomLabel(room: Room): string {
@@ -27,7 +31,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: { method?: "GET" | "POST"; body?: unknown } = {}): Promise<T> {
+async function request<T>(path: string, options: { method?: "GET" | "POST" | "DELETE"; body?: unknown } = {}): Promise<T> {
   const method = options.method ?? "GET";
   const res = await fetch(path, {
     method,
@@ -47,6 +51,12 @@ async function request<T>(path: string, options: { method?: "GET" | "POST"; body
   return data as T;
 }
 
+// Prefer the specific reason ("3-32 characters...") over the generic "Invalid input".
+export function errorText(err: unknown): string {
+  if (err instanceof ApiError) return err.issues[0]?.message ?? err.message;
+  return "Something went wrong. Try again.";
+}
+
 export const api = {
   me: () => request<{ user: User }>("/auth/me").then((r) => r.user),
   login: (email: string, password: string) =>
@@ -61,6 +71,11 @@ export const api = {
     request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name } }).then((r) => r.room),
   openDm: (username: string) =>
     request<{ room: { id: string } }>("/dms", { method: "POST", body: { username } }).then((r) => r.room),
+  members: (roomId: string) =>
+    request<{ members: Member[] }>(`/rooms/${roomId}/members`).then((r) => r.members),
+  // Leaving = removing yourself.
+  removeMember: (roomId: string, userId: string) =>
+    request<void>(`/rooms/${roomId}/members/${userId}`, { method: "DELETE" }),
   addMember: (roomId: string, username: string) =>
     request<{ added: boolean }>(`/rooms/${roomId}/members`, { method: "POST", body: { username } }),
 };

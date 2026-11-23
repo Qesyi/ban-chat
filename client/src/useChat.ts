@@ -9,6 +9,7 @@ type ServerMessage =
   | { type: "joined"; roomId: string; history: ChatMessage[] }
   | { type: "message"; message: ChatMessage }
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
+  | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
   | { type: "error"; code: string; message: string };
 
 function parseServerMessage(data: unknown): ServerMessage | null {
@@ -92,6 +93,8 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
   const roomKey = roomIds.join(",");
   useEffect(() => {
     roomIdsRef.current = roomIds;
+    // Forget rooms we're no longer in, so that if we're added back later we join them again.
+    for (const joined of joinedRef.current) if (!roomIds.includes(joined)) joinedRef.current.delete(joined);
     joinPending();
     // roomKey changes exactly when the set of rooms changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -144,6 +147,24 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
           case "room_added":
             roomsChangedRef.current();
             break;
+          case "room_removed": {
+            // The server has already stopped sending us this room. Forget it on our side too.
+            const gone = msg.roomId;
+            joinedRef.current.delete(gone);
+            setMessagesByRoom((prev) => {
+              const next = { ...prev };
+              delete next[gone];
+              return next;
+            });
+            setUnread((prev) => {
+              const next = { ...prev };
+              delete next[gone];
+              return next;
+            });
+            roomsChangedRef.current(); // re-read the list: the room disappears from the sidebar
+            showNotice("You are no longer a member of a group you were in.");
+            break;
+          }
           case "error":
             showNotice(msg.message);
             break;
