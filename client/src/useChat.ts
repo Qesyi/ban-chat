@@ -8,6 +8,7 @@ type ServerMessage =
   | { type: "welcome" }
   | { type: "joined"; roomId: string; history: ChatMessage[] }
   | { type: "message"; message: ChatMessage }
+  | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "error"; code: string; message: string };
 
 function parseServerMessage(data: unknown): ServerMessage | null {
@@ -41,10 +42,12 @@ type Options = {
   activeRoomId: string | null; // the one on screen (no unread badge for it)
   userId: string;
   onSessionExpired: () => void;
+  // We were added to a room (or we just reconnected): re-read the list of our rooms.
+  onRoomsChanged: () => void;
 };
 
 // ONE connection for the whole app. Like a phone line that stays up while you flip between chats.
-export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Options) {
+export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoomsChanged }: Options) {
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
@@ -60,10 +63,12 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Opt
   const activeRef = useRef(activeRoomId);
   const userIdRef = useRef(userId);
   const expiredRef = useRef(onSessionExpired);
+  const roomsChangedRef = useRef(onRoomsChanged);
   useEffect(() => {
     activeRef.current = activeRoomId;
     userIdRef.current = userId;
     expiredRef.current = onSessionExpired;
+    roomsChangedRef.current = onRoomsChanged;
   });
 
   const showNotice = useCallback((text: string) => {
@@ -95,6 +100,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Opt
   useEffect(() => {
     let stopped = false; // true once we deliberately leave (unmount or login expired)
     let attempt = 0;
+    let hasOpenedBefore = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
     const connect = () => {
@@ -111,6 +117,9 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Opt
         setStatus("open");
         joinedRef.current.clear(); // a brand-new connection has joined nothing yet
         joinPending();
+        // After a RECONNECT we may have missed "you were added" notes while offline: re-read the list.
+        if (hasOpenedBefore) roomsChangedRef.current();
+        hasOpenedBefore = true;
       };
 
       ws.onmessage = (event) => {
@@ -132,6 +141,9 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired }: Opt
             }
             break;
           }
+          case "room_added":
+            roomsChangedRef.current();
+            break;
           case "error":
             showNotice(msg.message);
             break;

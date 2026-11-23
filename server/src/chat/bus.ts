@@ -1,11 +1,17 @@
 import { Redis } from "ioredis";
 
 type Logger = { error: (obj: object, msg?: string) => void; warn: (obj: object, msg?: string) => void };
-type Handler = (roomId: string, payload: string) => void;
+type Handler = (topic: string, payload: string) => void;
+
+// A "topic" is one walkie-talkie channel. Two kinds exist:
+//   room:<roomId>  everyone in a room hears its messages
+//   user:<userId>  one person's personal mailbox ("you were added to a group", ...)
+export const roomTopic = (roomId: string) => `room:${roomId}`;
+export const userTopic = (userId: string) => `user:${userId}`;
 
 export type BusOptions = {
   // Pub/Sub ignores Redis database numbers, so tests and a running dev server would hear each
-  // other. A different prefix per environment keeps their channels apart.
+  // other. A different prefix per environment keeps their channels apart ("test:" or "").
   channelPrefix: string;
   log: Logger;
 };
@@ -37,8 +43,8 @@ export class RoomBus {
     });
   }
 
-  private channel(roomId: string) {
-    return this.opts.channelPrefix + roomId;
+  private channel(topic: string) {
+    return this.opts.channelPrefix + topic;
   }
 
   onMessage(handler: Handler) {
@@ -46,21 +52,21 @@ export class RoomBus {
   }
 
   // Throws if it fails: a user who joined but isn't really listening must be told.
-  async subscribe(roomId: string) {
-    await this.sub.subscribe(this.channel(roomId));
+  async subscribe(topic: string) {
+    await this.sub.subscribe(this.channel(topic));
   }
 
   // Never throws: failing to stop listening only costs a little wasted traffic.
-  async unsubscribe(roomId: string) {
+  async unsubscribe(topic: string) {
     try {
-      await this.sub.unsubscribe(this.channel(roomId));
+      await this.sub.unsubscribe(this.channel(topic));
     } catch (err) {
-      this.opts.log.warn({ err, roomId }, "redis unsubscribe failed");
+      this.opts.log.warn({ err, topic }, "redis unsubscribe failed");
     }
   }
 
-  async publish(roomId: string, payload: unknown) {
-    await this.pub.publish(this.channel(roomId), JSON.stringify(payload));
+  async publish(topic: string, payload: unknown) {
+    await this.pub.publish(this.channel(topic), JSON.stringify(payload));
   }
 
   // Used at startup: crash NOW if Redis is unreachable, not on the first message.

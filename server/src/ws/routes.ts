@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { users } from "../db/schema.js";
 import { env } from "../config.js";
 import { requireAuth } from "../auth/guard.js";
-import type { RoomBus } from "../chat/bus.js";
+import { roomTopic, type RoomBus } from "../chat/bus.js";
 import type { Registry } from "../chat/registry.js";
 import { isMember, recentMessages, saveMessage } from "../chat/service.js";
 import { clientMessageSchema } from "./messages.js";
@@ -112,7 +112,7 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             // ...THEN publish to Redis. Every server (including this one) delivers its own copy
             // to its own users, so there is exactly one delivery path.
             try {
-              await opts.bus.publish(msg.roomId, { type: "message", message: saved });
+              await opts.bus.publish(roomTopic(msg.roomId), { type: "message", message: saved });
             } catch (err) {
               // The message IS saved; people will see it in history next time they join.
               request.log.error({ err }, "failed to publish message");
@@ -167,6 +167,10 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
       void (async () => {
         const user = await userPromise;
         if (!user) return socket.close(1008, "Account not found");
+        if (socket.readyState !== socket.OPEN) return; // left already
+        // Open this person's personal mailbox BEFORE saying hello, so nothing sent to them
+        // after "welcome" can be missed. (If Redis is down, the catch below closes the socket.)
+        await opts.registry.listenUser(user.id, socket);
         send({ type: "welcome", user });
       })().catch((err) => {
         request.log.error({ err }, "websocket welcome failed");

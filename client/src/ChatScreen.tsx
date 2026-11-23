@@ -19,12 +19,19 @@ export default function ChatScreen({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
 
+  const refreshRooms = useCallback(async () => setRooms(await api.rooms()), []);
+
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
   const { messagesByRoom, unread, status, notice, send, markRead } = useChat({
     roomIds,
     activeRoomId: activeId,
     userId: user.id,
     onSessionExpired,
+    // A live note ("you were added to #club") arrived: re-read our rooms. The new room is then
+    // joined automatically, because the connection watches the list of room ids.
+    onRoomsChanged: () => {
+      refreshRooms().catch(() => undefined);
+    },
   });
 
   // Which rooms am I allowed in? The server tells us.
@@ -70,8 +77,6 @@ export default function ChatScreen({
     },
     [onSessionExpired],
   );
-
-  const refreshRooms = useCallback(async () => setRooms(await api.rooms()), []);
 
   const createGroup = async (name: string) => {
     const room = await guard(() => api.createRoom(name));

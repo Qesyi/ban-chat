@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { eq, like } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import { Redis } from "ioredis";
 import type { WebSocket } from "ws";
 import { buildApp } from "../app.js";
@@ -50,6 +50,8 @@ async function connectTo(app: App, name: string) {
   return {
     inbox,
     next,
+    token,
+    username: `c_${name}_${run}`,
     userId: welcome.user.id as string,
     sendJson: (payload: unknown) => ws.send(JSON.stringify(payload)),
   };
@@ -82,7 +84,33 @@ async function waitForListeners(roomId: string, expected: number) {
   expect(await listeners(roomId)).toBe(expected);
 }
 
+async function mailboxListeners(userId: string) {
+  const reply = (await probe.pubsub("NUMSUB", `test:user:${userId}`)) as unknown[];
+  return Number(reply[1]);
+}
+
+async function waitForMailboxListeners(userId: string, expected: number) {
+  for (let i = 0; i < 40; i++) {
+    if ((await mailboxListeners(userId)) === expected) return;
+    await sleep(50);
+  }
+  expect(await mailboxListeners(userId)).toBe(expected);
+}
+
+const postAs = (app: App, token: string, url: string, payload: object) =>
+  app.inject({ method: "POST", url, payload, cookies: { token } });
+
 const cleanup = async () => {
+  // DM rooms have no name, so find them through our test users before deleting the users.
+  const dms = await db
+    .select({ id: rooms.id })
+    .from(rooms)
+    .innerJoin(roomMembers, eq(roomMembers.roomId, rooms.id))
+    .innerJoin(users, eq(users.id, roomMembers.userId))
+    .where(and(eq(rooms.type, "direct"), like(users.email, `%${TEST_DOMAIN}`)));
+  if (dms.length > 0) {
+    await db.delete(rooms).where(inArray(rooms.id, dms.map((r) => r.id)));
+  }
   await db.delete(users).where(like(users.email, `%${TEST_DOMAIN}`));
   await db.delete(rooms).where(eq(rooms.name, ROOM_NAME));
   await db.delete(rooms).where(like(rooms.name, `vitest_cluster_${run}%`));
@@ -159,5 +187,54 @@ describe("two servers sharing Redis", () => {
     // Frank's connection dies: server B's last local listener leaves, so B hangs up on Redis.
     for (const client of serverB.websocketServer.clients) client.terminate();
     await waitForListeners(roomId, 1);
+  });
+});
+
+describe("personal mailboxes (live 'you were added' notes)", () => {
+  it("tells a user on server B when someone on server A adds them to a group", async () => {
+    const mia = await connectTo(serverA, "mia");
+    const noah = await connectTo(serverB, "noah");
+
+    const made = await postAs(serverA, mia.token, "/rooms", { name: `${ROOM_NAME}_mb1` });
+    expect(made.statusCode).toBe(201);
+    const roomId = made.json().room.id as string;
+    // The creator's own OTHER tabs hear about it too.
+    expect(await mia.next()).toEqual({ type: "room_added", roomId });
+
+    const added = await postAs(serverA, mia.token, `/rooms/${roomId}/members`, { username: noah.username });
+    expect(added.statusCode).toBe(201);
+    expect(await noah.next()).toEqual({ type: "room_added", roomId });
+
+    // Adding him AGAIN changes nothing, so it must not announce anything.
+    const again = await postAs(serverA, mia.token, `/rooms/${roomId}/members`, { username: noah.username });
+    expect(again.statusCode).toBe(200);
+    await sleep(300);
+    expect(noah.inbox).toHaveLength(0);
+    expect(mia.inbox).toHaveLength(0);
+  });
+
+  it("tells both people (on different servers) when a DM is opened, but only the first time", async () => {
+    const olga = await connectTo(serverA, "olga");
+    const pete = await connectTo(serverB, "pete");
+
+    const dm = await postAs(serverA, olga.token, "/dms", { username: pete.username });
+    expect(dm.statusCode).toBe(201);
+    const roomId = dm.json().room.id as string;
+    expect(await pete.next()).toEqual({ type: "room_added", roomId });
+    expect(await olga.next()).toEqual({ type: "room_added", roomId });
+
+    const again = await postAs(serverA, olga.token, "/dms", { username: pete.username });
+    expect(again.statusCode).toBe(200);
+    await sleep(300);
+    expect(olga.inbox).toHaveLength(0);
+    expect(pete.inbox).toHaveLength(0);
+  });
+
+  it("a server listens to someone's mailbox only while they are connected to it", async () => {
+    const quinn = await connectTo(serverB, "quinn");
+    await waitForMailboxListeners(quinn.userId, 1); // open before "welcome" was even sent
+
+    for (const client of serverB.websocketServer.clients) client.terminate();
+    await waitForMailboxListeners(quinn.userId, 0);
   });
 });

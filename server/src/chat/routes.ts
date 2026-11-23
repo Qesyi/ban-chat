@@ -1,13 +1,29 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyBaseLogger, FastifyPluginAsync } from "fastify";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
+import { userTopic, type RoomBus } from "./bus.js";
 import { isUniqueViolation, validationError } from "../http-errors.js";
 import { addMemberSchema, createDmSchema, createRoomSchema, roomParamsSchema } from "./schemas.js";
 
-export const roomRoutes: FastifyPluginAsync = async (app) => {
+export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
+  // Drop a "you have a new room" note into each person's personal mailbox. BEST EFFORT: the
+  // database already holds the truth, so if Redis hiccups the room simply shows up on their next
+  // reload or reconnect. It must never turn a successful request into an error.
+  const notifyRoomAdded = async (log: FastifyBaseLogger, userIds: string[], roomId: string) => {
+    await Promise.all(
+      userIds.map(async (userId) => {
+        try {
+          await opts.bus.publish(userTopic(userId), { type: "room_added", roomId });
+        } catch (err) {
+          log.warn({ err }, "failed to publish room_added");
+        }
+      }),
+    );
+  };
+
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
   // The WHERE clause is the whole security story: only rooms where YOU are a member.
   app.get("/rooms", { preHandler: requireAuth }, async (request) => {
@@ -57,6 +73,7 @@ export const roomRoutes: FastifyPluginAsync = async (app) => {
         await tx.insert(roomMembers).values({ roomId: created.id, userId });
         return created;
       });
+      await notifyRoomAdded(request.log, [userId], room.id); // your OTHER tabs learn of it too
       return reply.status(201).send({ room });
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -108,6 +125,8 @@ export const roomRoutes: FastifyPluginAsync = async (app) => {
       .values({ roomId, userId: target.id })
       .onConflictDoNothing()
       .returning({ userId: roomMembers.userId });
+
+    if (inserted.length > 0) await notifyRoomAdded(request.log, [target.id], roomId);
 
     return reply.status(inserted.length > 0 ? 201 : 200).send({
       member: { id: target.id, username: target.username },
@@ -163,6 +182,8 @@ export const roomRoutes: FastifyPluginAsync = async (app) => {
 
       return { room: { id: roomId, type: "direct" as const, name: null }, created: inserted.length > 0 };
     });
+
+    if (created) await notifyRoomAdded(request.log, [me, target.id], room.id);
 
     return reply.status(created ? 201 : 200).send({ room });
   });

@@ -45,7 +45,7 @@ export function buildApp(options: AppOptions = {}) {
 
   // The link to the other servers. Tests use a different channel prefix than real runs.
   const bus = new RoomBus(env.REDIS_URL, {
-    channelPrefix: env.NODE_ENV === "test" ? "test:room:" : "room:",
+    channelPrefix: env.NODE_ENV === "test" ? "test:" : "",
     log: app.log,
   });
   const registry = createRegistry(bus);
@@ -64,7 +64,7 @@ export function buildApp(options: AppOptions = {}) {
     },
   });
 
-  app.register(roomRoutes);
+  app.register(roomRoutes, { bus });
   app.register(wsRoutes, {
     messageLimit: options.wsMessageLimit ?? DEFAULT_MESSAGE_LIMIT,
     registry,
