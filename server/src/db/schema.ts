@@ -89,6 +89,10 @@ export const roomMembers = pgTable(
     // newer than clearedBeforeId (the newest message when I deleted it). Nothing is really
     // deleted, so everyone else keeps their chat. A new message flips `hidden` back to false.
     hidden: boolean("hidden").notNull().default(false),
+    // "I have read up to here": the id of the newest message this person has seen in this room.
+    // The unread badge = messages after this (and after clearedBeforeId) that others wrote.
+    // It only ever moves FORWARD.
+    lastReadId: bigint("last_read_id", { mode: "number" }).notNull().default(0),
     clearedBeforeId: bigint("cleared_before_id", { mode: "number" }),
   },
   (t) => [

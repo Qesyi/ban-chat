@@ -12,6 +12,7 @@ type ServerMessage =
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
   | { type: "room_updated"; roomId: string } // a room's name, description or admins changed
+  | { type: "room_read"; roomId: string } // I read this room (maybe on another tab or device)
   | { type: "room_hidden"; roomId: string } // I deleted this chat from my list (maybe in another tab)
   | { type: "error"; code: string; message: string };
 
@@ -61,6 +62,11 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Rooms we've already asked THIS connection to join (cleared on every new connection).
   const joinedRef = useRef(new Set<string>());
+  // Is this tab on screen right now? Messages only count as READ while it is.
+  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
+  const visibleRef = useRef(visible);
+  // The newest message id we've already reported as read, per room (so we don't repeat ourselves).
+  const reportedRef = useRef<Record<string, number>>({});
 
   // Latest values for code that must not restart the connection when they change.
   const roomIdsRef = useRef(roomIds);
@@ -74,6 +80,19 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     expiredRef.current = onSessionExpired;
     roomsChangedRef.current = onRoomsChanged;
   });
+
+  // Track whether this tab is on screen. When it comes back, the chat we're looking at is read.
+  useEffect(() => {
+    const onChange = () => {
+      const nowVisible = document.visibilityState === "visible";
+      visibleRef.current = nowVisible;
+      setVisible(nowVisible);
+      const active = activeRef.current;
+      if (nowVisible && active) setUnread((prev) => (prev[active] ? { ...prev, [active]: 0 } : prev));
+    };
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -99,9 +118,21 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
   }, []);
 
+  // The server knows the true unread counts (they survive a reload). Use them for every room
+  // except the one we're looking at.
+  const seedUnread = useCallback((counts: Record<string, number>) => {
+    setUnread(() => {
+      const next = { ...counts };
+      const active = activeRef.current;
+      if (active && visibleRef.current) delete next[active];
+      return next;
+    });
+  }, []);
+
   // Drop everything we hold for a room (used when a room is removed, or I delete a DM from my list).
   const forgetRoom = useCallback((roomId: string) => {
     joinedRef.current.delete(roomId);
+    delete reportedRef.current[roomId];
     setMessagesByRoom((prev) => {
       const next = { ...prev };
       delete next[roomId];
@@ -161,12 +192,15 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
           case "message": {
             const m = msg.message;
             setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
-            // Someone else spoke in a room we're not looking at: add a badge.
-            if (m.roomId !== activeRef.current && m.userId !== userIdRef.current) {
+            // Someone else spoke in a room we're not looking at (or this tab is hidden): add a badge.
+            if ((m.roomId !== activeRef.current || !visibleRef.current) && m.userId !== userIdRef.current) {
               setUnread((prev) => ({ ...prev, [m.roomId]: (prev[m.roomId] ?? 0) + 1 }));
             }
             break;
           }
+          case "room_read":
+            setUnread((prev) => (prev[msg.roomId] ? { ...prev, [msg.roomId]: 0 } : prev));
+            break;
           case "message_updated":
             applyMessage(msg.message);
             break;
@@ -235,5 +269,23 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     setUnread((prev) => (prev[roomId] ? { ...prev, [roomId]: 0 } : prev));
   }, []);
 
-  return { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage };
+  // Tell the server how far I've read, whenever I'm looking at a room on a visible tab. A short
+  // delay bundles a burst of messages into one report.
+  const activeMessages = activeRoomId ? messagesByRoom[activeRoomId] : undefined;
+  const latestId = activeMessages && activeMessages.length > 0 ? (activeMessages[activeMessages.length - 1]?.id ?? 0) : 0;
+  useEffect(() => {
+    if (!activeRoomId || !visible || latestId === 0) return;
+    if ((reportedRef.current[activeRoomId] ?? 0) >= latestId) return;
+    const timer = setTimeout(() => {
+      api
+        .sendReceipt(activeRoomId, latestId)
+        .then(() => {
+          reportedRef.current[activeRoomId] = Math.max(reportedRef.current[activeRoomId] ?? 0, latestId);
+        })
+        .catch(() => undefined); // not critical: we retry the next time something changes
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [activeRoomId, visible, latestId]);
+
+  return { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage, seedUnread };
 }

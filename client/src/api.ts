@@ -15,6 +15,8 @@ export type Room = {
   // These only decide which buttons we show; the server checks every request anyway.
   isOwner: boolean;
   canManage: boolean;
+  // Messages from other people I haven't read yet (the server counts, so it survives a reload).
+  unreadCount: number;
   // The system room (#general): nobody can leave it.
   isSystem: boolean;
 };
@@ -92,6 +94,9 @@ export const api = {
     request<{ room: { id: string } }>(`/rooms/${roomId}`, { method: "PATCH", body: changes }),
   // Delete a DM from MY list (the other person keeps theirs).
   hideRoom: (roomId: string) => request<void>(`/rooms/${roomId}/hide`, { method: "POST" }),
+  // "I have read up to message N in this room."
+  sendReceipt: (roomId: string, read: number) =>
+    request<void>(`/rooms/${roomId}/receipts`, { method: "POST", body: { read } }),
   editMessage: (roomId: string, messageId: number, content: string) =>
     request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}`, {
       method: "PATCH",

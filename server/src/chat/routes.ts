@@ -12,6 +12,7 @@ import {
   createDmSchema,
   createRoomSchema,
   memberParamsSchema,
+  receiptSchema,
   roomParamsSchema,
   setRoleSchema,
   transferSchema,
@@ -28,7 +29,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
   const notifyUsers = async (
     log: FastifyBaseLogger,
     userIds: string[],
-    event: { type: "room_added" | "room_removed" | "room_updated" | "room_hidden"; roomId: string },
+    event: { type: "room_added" | "room_removed" | "room_updated" | "room_hidden" | "room_read"; roomId: string },
   ) => {
     await Promise.all(
       userIds.map(async (userId) => {
@@ -96,6 +97,15 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         // request; this is just so we don't show a button that always fails.)
         isOwner: sql<boolean>`coalesce(${rooms.ownerId} = ${me}, false)`,
         canManage: sql<boolean>`coalesce(${rooms.ownerId} = ${me} or ${roomMembers.role} = 'admin', false)`,
+        // Messages from OTHER people after my bookmark (and after anything I cleared), not deleted.
+        // The server counts, so the badge survives a reload and shows on every device.
+        unreadCount: sql<number>`(
+          select count(*)::int from ${messages}
+          where ${messages.roomId} = ${rooms.id}
+            and ${messages.id} > greatest(${roomMembers.lastReadId}, coalesce(${roomMembers.clearedBeforeId}, 0))
+            and ${messages.userId} <> ${me}
+            and ${messages.deletedAt} is null
+        )`,
       })
       .from(roomMembers)
       .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
@@ -198,6 +208,33 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
 
     // Cuts my live connections off from the room, and tells my other tabs to drop it.
     await notifyUsers(request.log, [me], { type: "room_hidden", roomId });
+    return reply.status(204).send();
+  });
+
+  // ---------- "I'VE READ UP TO HERE" (any member) ----------
+  app.post("/rooms/:id/receipts", { preHandler: requireAuth }, async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = receiptSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const roomId = params.data.id;
+    const me = request.user.sub;
+
+    if (!(await loadMyRoom(roomId, me))) return reply.status(404).send({ error: "Room not found" });
+
+    // Two safety rules, both inside one SQL statement:
+    //  - greatest(): the bookmark only moves FORWARD (a late, older report can't un-read anything);
+    //  - least(..., newest message id): a client can't claim to have read messages that don't
+    //    exist yet, which would silently mark FUTURE messages as read.
+    await db
+      .update(roomMembers)
+      .set({
+        lastReadId: sql`greatest(${roomMembers.lastReadId}, least(${body.data.read}, coalesce((select max(${messages.id}) from ${messages} where ${messages.roomId} = ${roomId}), 0)))`,
+      })
+      .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)));
+
+    // My other tabs and devices clear their badge for this room too.
+    await notifyUsers(request.log, [me], { type: "room_read", roomId });
     return reply.status(204).send();
   });
 

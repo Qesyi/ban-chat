@@ -395,6 +395,23 @@ describe("editing and deleting a group, live", () => {
     }
   });
 
+  it("reading a chat clears the badge on my other tabs, and nobody else hears about it", async () => {
+    const pia = await connectTo(serverA, "pia");
+    const quin = await connectTo(serverB, "quin");
+
+    const made = await postAs(serverA, pia.token, "/rooms", { name: `${ROOM_NAME}_rd1` });
+    const roomId = made.json().room.id as string;
+    await pia.next(); // "room_added"
+    await postAs(serverA, pia.token, `/rooms/${roomId}/members`, { username: quin.username });
+    await quin.next();
+
+    const res = await postAs(serverA, pia.token, `/rooms/${roomId}/receipts`, { read: 0 });
+    expect(res.statusCode).toBe(204);
+    expect(await pia.next()).toEqual({ type: "room_read", roomId });
+    await sleep(300);
+    expect(quin.inbox).toHaveLength(0);
+  });
+
   it("deleting a DM from my list cuts me off from it, and a new message from the other person brings it back", async () => {
     const cleo = await connectTo(serverA, "cleo");
     const dax = await connectTo(serverB, "dax");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, roomLabel, type Room, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
 import ChatRoom from "./ChatRoom.tsx";
@@ -23,10 +23,16 @@ export default function ChatScreen({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  // useChat is created AFTER refreshRooms (it needs it), so refreshRooms reaches useChat's
+  // "use the server's unread counts" function through this box, filled in below.
+  const seedUnreadRef = useRef<(counts: Record<string, number>) => void>(() => undefined);
+  const seedFrom = (list: Room[]) =>
+    seedUnreadRef.current(Object.fromEntries(list.filter((r) => r.unreadCount > 0).map((r) => [r.id, r.unreadCount])));
 
   const refreshRooms = useCallback(async () => {
     const list = await api.rooms();
     setRooms(list);
+    seedFrom(list);
     // If the room on screen is gone (we left, or were removed), move to #general instead of
     // showing a room we can no longer use. (null = "showing the list" on a phone: leave it.)
     setActiveId((current) => {
@@ -36,7 +42,7 @@ export default function ChatScreen({
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
-  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage } = useChat({
+  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage, seedUnread } = useChat({
     roomIds,
     activeRoomId: activeId,
     userId: user.id,
@@ -48,6 +54,10 @@ export default function ChatScreen({
     },
   });
 
+  useEffect(() => {
+    seedUnreadRef.current = seedUnread;
+  });
+
   // Which rooms am I allowed in? The server tells us.
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +66,7 @@ export default function ChatScreen({
       .then((list) => {
         if (cancelled) return;
         setRooms(list);
+        seedFrom(list);
         const first = list.find((r) => r.name === "general") ?? list[0];
         setActiveId((current) => current ?? first?.id ?? null);
         setLoad({ status: "ready" });
