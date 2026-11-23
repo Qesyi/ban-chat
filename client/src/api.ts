@@ -46,14 +46,14 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown } = {}): Promise<T> {
+async function request<T>(path: string, options: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown } = {}): Promise<T> {
   const method = options.method ?? "GET";
   const res = await fetch(path, {
     method,
     credentials: "same-origin", // send our login cookie
     // POSTs and PATCHes ALWAYS carry a JSON body, even "{}": the server rejects a JSON request with no body.
-    headers: method === "POST" || method === "PATCH" ? { "Content-Type": "application/json" } : undefined,
-    body: method === "POST" || method === "PATCH" ? JSON.stringify(options.body ?? {}) : undefined,
+    headers: method === "POST" || method === "PUT" || method === "PATCH" ? { "Content-Type": "application/json" } : undefined,
+    body: method === "POST" || method === "PUT" || method === "PATCH" ? JSON.stringify(options.body ?? {}) : undefined,
   });
 
   if (res.status === 204) return undefined as T;
@@ -104,6 +104,16 @@ export const api = {
     request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}`, {
       method: "PATCH",
       body: { content },
+    }).then((r) => r.message),
+  // One reaction per person per message: reacting again replaces it.
+  react: (roomId: string, messageId: number, emoji: string) =>
+    request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}/reaction`, {
+      method: "PUT",
+      body: { emoji },
+    }).then((r) => r.message),
+  unreact: (roomId: string, messageId: number) =>
+    request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}/reaction`, {
+      method: "DELETE",
     }).then((r) => r.message),
   deleteMessage: (roomId: string, messageId: number) =>
     request<void>(`/rooms/${roomId}/messages/${messageId}`, { method: "DELETE" }),

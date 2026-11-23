@@ -5,7 +5,7 @@ import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus, Receipt } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
-import MessageBubble, { type Tick } from "./MessageBubble.tsx";
+import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
 
@@ -23,6 +23,7 @@ export default function ChatRoom({
   onRemoveMember,
   onEditMessage,
   onDeleteMessage,
+  onReact,
   onDeleteChat,
   onEditRoom,
   onSetRole,
@@ -38,12 +39,13 @@ export default function ChatRoom({
   receipt: Receipt | undefined; // DMs: how far the other person has received / read
   status: ConnectionStatus;
   notice: string | null;
-  onSend: (content: string) => boolean;
+  onSend: (content: string, replyTo?: number) => boolean;
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
   onEditMessage: (messageId: number, content: string) => Promise<void>;
   onDeleteMessage: (messageId: number) => Promise<void>;
+  onReact: (messageId: number, emoji: string | null) => Promise<void>;
   onDeleteChat: () => Promise<void>;
   onEditRoom: (changes: { name?: string; description?: string }) => Promise<void>;
   onSetRole: (userId: string, role: "admin" | "member") => Promise<void>;
@@ -58,18 +60,66 @@ export default function ChatRoom({
   const [addedNote, setAddedNote] = useState<string | null>(null);
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [deleteChatError, setDeleteChatError] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [memberNames, setMemberNames] = useState<string[] | null>(null); // for @-suggestions, loaded on first "@"
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Keep the newest message in view.
+  // Keep the newest message in view: only when a NEW message arrives (not when someone reacts to or
+  // edits an old one, which would yank the screen away from what you are reading).
+  const lastId = messages.length > 0 ? messages[messages.length - 1]?.id : undefined;
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [lastId]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
     if (!text) return;
-    if (onSend(text)) setDraft(""); // if the line is down, keep what they typed
+    if (onSend(text, replyingTo?.id)) {
+      // if the line is down, keep what they typed
+      setDraft("");
+      setReplyingTo(null);
+    }
+  };
+
+  // Typing "@" in a group: suggest members whose name starts with what is typed after it.
+  const mentionQuery = room.type === "group" ? (/(?:^|\s)@([a-z0-9_]*)$/i.exec(draft)?.[1] ?? null) : null;
+  const suggestions =
+    mentionQuery === null || memberNames === null
+      ? []
+      : memberNames.filter((n) => n !== user.username && n.startsWith(mentionQuery.toLowerCase())).slice(0, 5);
+
+  const onDraftChange = (value: string) => {
+    setDraft(value);
+    // Load the member list once, the first time someone starts an @-mention.
+    if (memberNames === null && room.type === "group" && /(?:^|\s)@[a-z0-9_]*$/i.test(value)) {
+      loadMembers()
+        .then((list) => setMemberNames(list.map((m) => m.username)))
+        .catch(() => setMemberNames([]));
+    }
+  };
+
+  const pickSuggestion = (name: string) => setDraft((d) => d.replace(/@([a-z0-9_]*)$/i, `@${name} `));
+
+  // Scroll to the original of a reply, and flash it so the eye finds it.
+  const jumpTo = (messageId: number) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) return; // it is older than what is loaded
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("ring-4", "ring-amber-400");
+    setTimeout(() => el.classList.remove("ring-4", "ring-amber-400"), 1500);
+  };
+
+  // What a reply points at. Prefer the original if it is on screen (so edits/deletes show live);
+  // otherwise use the preview the server sent.
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const quoteFor = (m: ChatMessage): Quote | null => {
+    if (!m.replyTo) return null;
+    const original = byId.get(m.replyTo.id);
+    if (original) {
+      return { id: original.id, username: original.username, text: original.content, deleted: original.deletedAt !== null };
+    }
+    return { id: m.replyTo.id, username: m.replyTo.username, text: m.replyTo.content, deleted: m.replyTo.deleted };
   };
 
   const addPerson = async (username: string) => {
@@ -189,6 +239,12 @@ export default function ChatRoom({
             mine={m.userId === user.id}
             tick={tickFor(m)}
             showName={m.userId !== user.id && room.type === "group"}
+            meId={user.id}
+            myUsername={user.username}
+            quote={quoteFor(m)}
+            onJump={jumpTo}
+            onReply={() => setReplyingTo(m)}
+            onReact={(emoji) => onReact(m.id, emoji)}
             onEdit={(content) => onEditMessage(m.id, content)}
             onDelete={() => onDeleteMessage(m.id)}
           />
@@ -208,10 +264,50 @@ export default function ChatRoom({
         </div>
       )}
 
+      {replyingTo && (
+        <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border-l-4 border-violet-500 bg-zinc-100 px-3 py-1 text-xs dark:bg-zinc-800">
+          <span className="min-w-0">
+            <span className="block truncate font-semibold text-zinc-900 dark:text-zinc-100">
+              Replying to @{replyingTo.username}
+            </span>
+            <span className="block truncate text-zinc-500">
+              {replyingTo.deletedAt ? "This message was deleted" : replyingTo.content}
+            </span>
+          </span>
+          <button onClick={() => setReplyingTo(null)} aria-label="Cancel reply" className="text-zinc-500 hover:underline">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {suggestions.length > 0 && (
+        <ul className="mx-3 mt-2 overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm shadow dark:border-zinc-700 dark:bg-zinc-800">
+          {suggestions.map((name) => (
+            <li key={name}>
+              <button
+                type="button"
+                onClick={() => pickSuggestion(name)}
+                className="block w-full px-3 py-1.5 text-left text-zinc-900 hover:bg-violet-50 dark:text-zinc-100 dark:hover:bg-zinc-700"
+              >
+                @{name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
       <form onSubmit={submit} className="flex gap-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
         <input
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => onDraftChange(e.target.value)}
+          onKeyDown={(e) => {
+            // Tab accepts the first suggestion.
+            const first = suggestions[0];
+            if (e.key === "Tab" && first) {
+              e.preventDefault();
+              pickSuggestion(first);
+            }
+          }}
           maxLength={MAX_LENGTH}
           placeholder={online ? "Type a message" : "Reconnecting…"}
           className="flex-1 rounded-full border border-zinc-300 bg-white px-4 py-2 text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"

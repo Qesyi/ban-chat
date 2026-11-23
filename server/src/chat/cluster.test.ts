@@ -450,6 +450,53 @@ describe("editing and deleting a group, live", () => {
     expect(stanHeard).toEqual(["receipt", "room_read"]);
   });
 
+  it("a reply, its @-mention and a reaction all reach everyone live, even on another server", async () => {
+    const uma = await connectTo(serverA, "uma");
+    const vic = await connectTo(serverB, "vic");
+
+    const made = await postAs(serverA, uma.token, "/rooms", { name: `${ROOM_NAME}_sc1` });
+    const roomId = made.json().room.id as string;
+    await uma.next(); // "room_added"
+    await postAs(serverA, uma.token, `/rooms/${roomId}/members`, { username: vic.username });
+    await vic.next();
+    await join(uma, roomId);
+    await join(vic, roomId);
+    await waitForListeners(roomId, 2);
+
+    uma.sendJson({ type: "send", roomId, content: "who is coming?" });
+    const first = (await uma.next()).message as { id: number };
+    await vic.next();
+
+    // A reply that also mentions Uma.
+    vic.sendJson({ type: "send", roomId, content: `me! @${uma.username}`, replyTo: first.id });
+    for (const person of [uma, vic]) {
+      const note = await person.next();
+      expect(note.message.replyTo).toMatchObject({ id: first.id, content: "who is coming?", deleted: false });
+      expect(note.message.mentions).toEqual([uma.username]);
+    }
+
+    // A reply to something that does not exist is refused, and nothing is posted.
+    vic.sendJson({ type: "send", roomId, content: "ghost", replyTo: first.id + 999999 });
+    expect(await vic.next()).toMatchObject({ type: "error", code: "bad_reply" });
+
+    // A reaction goes out as an updated message.
+    const res = await serverB.inject({
+      method: "PUT",
+      url: `/rooms/${roomId}/messages/${first.id}/reaction`,
+      payload: { emoji: "👍" },
+      cookies: { token: vic.token },
+    });
+    expect(res.statusCode).toBe(200);
+    for (const person of [uma, vic]) {
+      const note = await person.next();
+      expect(note.type).toBe("message_updated");
+      expect(note.message.reactions).toEqual([{ emoji: "👍", users: [vic.userId] }]);
+    }
+    await sleep(300);
+    expect(uma.inbox).toHaveLength(0);
+    expect(vic.inbox).toHaveLength(0);
+  });
+
   it("deleting a DM from my list cuts me off from it, and a new message from the other person brings it back", async () => {
     const cleo = await connectTo(serverA, "cleo");
     const dax = await connectTo(serverB, "dax");

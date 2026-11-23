@@ -294,10 +294,10 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
-  const send = useCallback((roomId: string, content: string): boolean => {
+  const send = useCallback((roomId: string, content: string, replyTo?: number): boolean => {
     const ws = socketRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: "send", roomId, content }));
+    ws.send(JSON.stringify({ type: "send", roomId, content, ...(replyTo !== undefined ? { replyTo } : {}) }));
     return true;
   }, []);
 

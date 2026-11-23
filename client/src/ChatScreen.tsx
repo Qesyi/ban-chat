@@ -176,7 +176,7 @@ export default function ChatScreen({
               receipt={receipts[activeRoom.id]}
               status={status}
               notice={notice}
-              onSend={(content) => send(activeRoom.id, content)}
+              onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
@@ -188,6 +188,12 @@ export default function ChatScreen({
                 // Show the placeholder now; everyone else gets it through the live note.
                 const old = (messagesByRoom[activeRoom.id] ?? []).find((m) => m.id === messageId);
                 if (old) applyMessage({ ...old, content: "", deletedAt: new Date().toISOString() });
+              }}
+              onReact={async (messageId, emoji) => {
+                const updated = await guard(() =>
+                  emoji ? api.react(activeRoom.id, messageId, emoji) : api.unreact(activeRoom.id, messageId),
+                );
+                applyMessage(updated);
               }}
               onDeleteChat={async () => {
                 await guard(() => api.hideRoom(activeRoom.id));

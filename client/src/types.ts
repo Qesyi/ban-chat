@@ -8,4 +8,8 @@ export type ChatMessage = {
   createdAt: string; // ISO date string
   editedAt: string | null; // set after an edit: the screen shows "edited"
   deletedAt: string | null; // set after a delete: the screen shows "This message was deleted"
+  // If this is a reply: a short preview of the original (the screen prefers the live original if loaded).
+  replyTo: { id: number; userId: string; username: string; content: string; deleted: boolean } | null;
+  mentions: string[]; // usernames @-mentioned in the text who are members of the room
+  reactions: { emoji: string; users: string[] }[]; // user ids per emoji
 };

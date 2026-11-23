@@ -1,8 +1,22 @@
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
-import { messages, roomMembers, users } from "../db/schema.js";
+import { messageReactions, messages, roomMembers, users } from "../db/schema.js";
 
 export const HISTORY_LIMIT = 50;
+
+// A small preview of the message being replied to. Built when the message is loaded, so an edit
+// or delete of the original shows up in later loads.
+export type ReplyPreview = {
+  id: number;
+  userId: string;
+  username: string;
+  content: string; // first 100 characters; "" if the original was deleted
+  deleted: boolean;
+};
+
+// "These people reacted with this emoji" (user ids; the client counts them).
+export type Reaction = { emoji: string; users: string[] };
 
 // What clients receive. Dates are ISO strings because JSON has no Date type.
 export type ChatMessage = {
@@ -14,6 +28,30 @@ export type ChatMessage = {
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
+  replyTo: ReplyPreview | null;
+  mentions: string[]; // usernames mentioned in the text (members of the room)
+  reactions: Reaction[];
+};
+
+// The original message (for a reply) and its author: the same two tables again, under other names.
+const parent = alias(messages, "parent");
+const parentAuthor = alias(users, "parent_author");
+
+const messageColumns = {
+  id: messages.id,
+  roomId: messages.roomId,
+  userId: messages.userId,
+  username: users.username,
+  content: messages.content,
+  createdAt: messages.createdAt,
+  editedAt: messages.editedAt,
+  deletedAt: messages.deletedAt,
+  mentions: messages.mentions,
+  replyToId: messages.replyToId,
+  parentUserId: parent.userId,
+  parentUsername: parentAuthor.username,
+  parentContent: sql<string | null>`left(${parent.content}, 100)`,
+  parentDeletedAt: parent.deletedAt,
 };
 
 type MessageRow = {
@@ -25,38 +63,72 @@ type MessageRow = {
   createdAt: Date;
   editedAt: Date | null;
   deletedAt: Date | null;
+  mentions: string[];
+  replyToId: number | null;
+  parentUserId: string | null;
+  parentUsername: string | null;
+  parentContent: string | null;
+  parentDeletedAt: Date | null;
 };
 
-// Database row -> what clients receive (dates become ISO strings).
-export function toChatMessage(r: MessageRow): ChatMessage {
-  return {
-    ...r,
-    createdAt: r.createdAt.toISOString(),
-    editedAt: r.editedAt?.toISOString() ?? null,
-    deletedAt: r.deletedAt?.toISOString() ?? null,
-  };
-}
-
-const messageColumns = {
-  id: messages.id,
-  roomId: messages.roomId,
-  userId: messages.userId,
-  username: users.username,
-  content: messages.content,
-  createdAt: messages.createdAt,
-  editedAt: messages.editedAt,
-  deletedAt: messages.deletedAt,
-};
-
-// One message, in the shape clients receive (or undefined if it is not in that room).
-export async function loadMessage(roomId: string, messageId: number): Promise<ChatMessage | undefined> {
-  const rows = await db
+// The same query shape everywhere: a message, its author, and (if it is a reply) the original.
+const selectMessages = () =>
+  db
     .select(messageColumns)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.userId))
+    .leftJoin(parent, eq(parent.id, messages.replyToId))
+    .leftJoin(parentAuthor, eq(parentAuthor.id, parent.userId));
+
+// Database rows -> what clients receive (dates become ISO strings, reactions are attached).
+async function toChatMessages(rows: MessageRow[]): Promise<ChatMessage[]> {
+  if (rows.length === 0) return [];
+
+  const reactionRows = await db
+    .select({ messageId: messageReactions.messageId, emoji: messageReactions.emoji, userId: messageReactions.userId })
+    .from(messageReactions)
+    .where(inArray(messageReactions.messageId, rows.map((r) => r.id)))
+    .orderBy(messageReactions.createdAt);
+  const byMessage = new Map<number, Map<string, string[]>>();
+  for (const r of reactionRows) {
+    const perEmoji = byMessage.get(r.messageId) ?? new Map<string, string[]>();
+    perEmoji.set(r.emoji, [...(perEmoji.get(r.emoji) ?? []), r.userId]);
+    byMessage.set(r.messageId, perEmoji);
+  }
+
+  return rows.map((r) => ({
+    id: r.id,
+    roomId: r.roomId,
+    userId: r.userId,
+    username: r.username,
+    content: r.content,
+    createdAt: r.createdAt.toISOString(),
+    editedAt: r.editedAt?.toISOString() ?? null,
+    deletedAt: r.deletedAt?.toISOString() ?? null,
+    mentions: r.mentions,
+    replyTo:
+      r.replyToId === null
+        ? null
+        : {
+            id: r.replyToId,
+            userId: r.parentUserId ?? "",
+            username: r.parentUsername ?? "",
+            content: r.parentDeletedAt ? "" : (r.parentContent ?? ""),
+            deleted: r.parentDeletedAt !== null,
+          },
+    reactions: [...(byMessage.get(r.id) ?? new Map<string, string[]>())].map(([emoji, userIds]) => ({
+      emoji,
+      users: userIds,
+    })),
+  }));
+}
+
+// One message, in the shape clients receive (or undefined if it is not in that room).
+export async function loadMessage(roomId: string, messageId: number): Promise<ChatMessage | undefined> {
+  const rows = await selectMessages()
     .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
     .limit(1);
-  return rows[0] ? toChatMessage(rows[0]) : undefined;
+  return (await toChatMessages(rows))[0];
 }
 
 // THE guest-list check. Primary key (roomId, userId) makes this a fast lookup.
@@ -69,20 +141,76 @@ export async function isMember(roomId: string, userId: string): Promise<boolean>
   return rows.length > 0;
 }
 
+// Does this message exist in this room? (A reply may only point at a message of the SAME room.)
+export async function replyTargetExists(roomId: string, messageId: number): Promise<boolean> {
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+// "@name" in the text -> which of those names are really members of this room? Anything else
+// (strangers, typos, "email@host.com") is ignored, so you can't tag outsiders.
+const MENTION_PATTERN = /(?:^|[^a-z0-9_])@([a-z0-9_]{3,32})/gi;
+const MAX_MENTIONS = 20;
+export async function resolveMentions(roomId: string, content: string): Promise<string[]> {
+  const wanted = new Set<string>();
+  for (const match of content.matchAll(MENTION_PATTERN)) {
+    if (match[1]) wanted.add(match[1].toLowerCase());
+    if (wanted.size >= MAX_MENTIONS) break;
+  }
+  if (wanted.size === 0) return [];
+
+  const rows = await db
+    .select({ username: users.username })
+    .from(roomMembers)
+    .innerJoin(users, eq(users.id, roomMembers.userId))
+    .where(and(eq(roomMembers.roomId, roomId), inArray(users.username, [...wanted])));
+  return rows.map((r) => r.username).sort();
+}
+
 // The database assigns the id (the order) and the timestamp. We never invent them.
 export async function saveMessage(input: {
   roomId: string;
   userId: string;
   username: string;
   content: string;
+  replyToId?: number;
 }): Promise<ChatMessage> {
+  const mentions = await resolveMentions(input.roomId, input.content);
   const rows = await db
     .insert(messages)
-    .values({ roomId: input.roomId, userId: input.userId, content: input.content })
+    .values({
+      roomId: input.roomId,
+      userId: input.userId,
+      content: input.content,
+      replyToId: input.replyToId ?? null,
+      mentions,
+    })
     .returning({ id: messages.id, createdAt: messages.createdAt });
   const row = rows[0];
   if (!row) throw new Error("Insert returned no row");
-  return { ...input, id: row.id, createdAt: row.createdAt.toISOString(), editedAt: null, deletedAt: null };
+
+  // A reply needs the original's preview, so load it back; a plain message is built directly.
+  if (input.replyToId !== undefined) {
+    const full = await loadMessage(input.roomId, row.id);
+    if (full) return full;
+  }
+  return {
+    id: row.id,
+    roomId: input.roomId,
+    userId: input.userId,
+    username: input.username,
+    content: input.content,
+    createdAt: row.createdAt.toISOString(),
+    editedAt: null,
+    deletedAt: null,
+    replyTo: null,
+    mentions,
+    reactions: [],
+  };
 }
 
 // A chat someone deleted from their list comes back when a new message arrives.
@@ -97,7 +225,7 @@ export async function unhideRoom(roomId: string): Promise<string[]> {
 }
 
 // Newest N messages THIS PERSON may see, returned oldest-first so a screen can render them top to
-// bottom. "May see" = newer than the point where they last pressed "Clear chat" (if ever).
+// bottom. "May see" = newer than the point where they last deleted the chat (if ever).
 // Uses the (roomId, id) index we built in Phase 2.
 export async function recentMessages(
   roomId: string,
@@ -111,12 +239,9 @@ export async function recentMessages(
     .limit(1);
   const clearedBefore = markerRows[0]?.clearedBeforeId ?? 0;
 
-  const rows = await db
-    .select(messageColumns)
-    .from(messages)
-    .innerJoin(users, eq(users.id, messages.userId))
+  const rows = await selectMessages()
     .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore)))
     .orderBy(desc(messages.id))
     .limit(limit);
-  return rows.reverse().map(toChatMessage);
+  return toChatMessages(rows.reverse());
 }

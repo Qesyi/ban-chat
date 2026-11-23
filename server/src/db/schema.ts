@@ -13,6 +13,7 @@ import {
   check,
   boolean,
   uniqueIndex,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 // USERS: one row per person.
@@ -125,11 +126,35 @@ export const messages = pgTable(
     // Set when the author deletes the message for everyone. The row stays (so order, and later
     // replies to it, still make sense) but the screen shows "This message was deleted".
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    // "This is a reply to message N" (same room). If that message row ever disappears, the reply stays.
+    replyToId: bigint("reply_to_id", { mode: "number" }).references((): AnyPgColumn => messages.id, {
+      onDelete: "set null",
+    }),
+    // Usernames @-mentioned in the text who were members of the room when it was written/edited.
+    // (Usernames can't change, so storing them is safe and saves a lookup on every history load.)
+    mentions: text("mentions").array().notNull().default([]),
   },
   (t) => [
     // "Show me the latest messages in room X" is THE query this app runs constantly.
     index("messages_room_id_id_idx").on(t.roomId, t.id),
   ],
+);
+
+// MESSAGE_REACTIONS: an emoji stamp on a message. One row per (message, person): each person has at
+// most ONE reaction per message, which they can change or remove.
+export const messageReactions = pgTable(
+  "message_reactions",
+  {
+    messageId: bigint("message_id", { mode: "number" })
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    emoji: varchar("emoji", { length: 16 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.messageId, t.userId] })],
 );
 
 export type User = typeof users.$inferSelect;

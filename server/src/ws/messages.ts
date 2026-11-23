@@ -10,6 +10,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("send"),
     roomId: z.uuid(),
     content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),
+    // Optional: "this is a reply to message N"
+    replyTo: z.number().int().positive().optional(),
   }),
 ]);
 

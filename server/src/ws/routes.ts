@@ -7,7 +7,7 @@ import { env } from "../config.js";
 import { requireAuth } from "../auth/guard.js";
 import { roomTopic, userTopic, type RoomBus } from "../chat/bus.js";
 import type { Registry } from "../chat/registry.js";
-import { isMember, recentMessages, saveMessage, unhideRoom } from "../chat/service.js";
+import { isMember, recentMessages, replyTargetExists, saveMessage, unhideRoom } from "../chat/service.js";
 import { clientMessageSchema } from "./messages.js";
 import { TokenBucket, type MessageLimit } from "./token-bucket.js";
 
@@ -95,6 +95,13 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
               });
             }
 
+            // A reply must point at a real message in THIS room.
+            if (msg.replyTo !== undefined && !(await replyTargetExists(msg.roomId, msg.replyTo))) {
+              return sendError("bad_reply", "The message you are replying to no longer exists", {
+                roomId: msg.roomId,
+              });
+            }
+
             // SAVE first. Only what is safely stored gets shown to anyone.
             let saved;
             try {
@@ -103,6 +110,7 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
                 userId: user.id,
                 username: user.username,
                 content: msg.content,
+                replyToId: msg.replyTo,
               });
             } catch (err) {
               request.log.error({ err }, "failed to save message");

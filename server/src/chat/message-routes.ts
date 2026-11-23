@@ -2,12 +2,13 @@ import type { FastifyPluginAsync } from "fastify";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { messages } from "../db/schema.js";
+import { messageReactions, messages } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { validationError } from "../http-errors.js";
 import { MAX_MESSAGE_LENGTH } from "../ws/messages.js";
 import { roomTopic, type RoomBus } from "./bus.js";
-import { isMember, loadMessage } from "./service.js";
+import { REACTION_EMOJIS } from "./reactions.js";
+import { isMember, loadMessage, resolveMentions } from "./service.js";
 
 // How long after sending an author may still edit (like WhatsApp). Deleting has no time limit.
 export const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -16,6 +17,7 @@ const messageParamsSchema = z.object({
   id: z.uuid(),
   messageId: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+const reactionSchema = z.object({ emoji: z.enum(REACTION_EMOJIS) });
 const editSchema = z.object({ content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH) });
 
 export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
@@ -73,7 +75,12 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
     // "AND deleted_at IS NULL": if someone deletes it at the same instant, the delete wins.
     const updated = await db
       .update(messages)
-      .set({ content: body.data.content, editedAt: new Date() })
+      // The @-mentions are worked out again from the NEW text.
+      .set({
+        content: body.data.content,
+        editedAt: new Date(),
+        mentions: await resolveMentions(roomId, body.data.content),
+      })
       .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
       .returning({ id: messages.id });
     if (updated.length === 0) return reply.status(409).send({ error: "This message was deleted" });
@@ -99,11 +106,61 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
     // order of the chat doesn't shift.
     const updated = await db
       .update(messages)
-      .set({ content: "", deletedAt: new Date() })
+      .set({ content: "", deletedAt: new Date(), mentions: [] })
       .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
       .returning({ id: messages.id });
 
+    // Nothing is left to react to.
+    if (updated.length > 0) await db.delete(messageReactions).where(eq(messageReactions.messageId, messageId));
+
     if (updated.length > 0) await publishUpdate(request.log, roomId, await loadMessage(roomId, messageId));
     return reply.status(204).send();
+  });
+
+  // ---------- REACT TO A MESSAGE (any member; one reaction each, which you can change) ----------
+  app.put("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth }, async (request, reply) => {
+    const params = messageParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = reactionSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const { id: roomId, messageId } = params.data;
+    const me = request.user.sub;
+
+    const message = await findMessage(roomId, messageId, me);
+    if (!message) return reply.status(404).send({ error: "Message not found" });
+    if (message.deletedAt) return reply.status(409).send({ error: "This message was deleted" });
+
+    // One row per (message, person): a second reaction REPLACES the first.
+    await db
+      .insert(messageReactions)
+      .values({ messageId, userId: me, emoji: body.data.emoji })
+      .onConflictDoUpdate({
+        target: [messageReactions.messageId, messageReactions.userId],
+        set: { emoji: body.data.emoji, createdAt: new Date() },
+      });
+
+    const fresh = await loadMessage(roomId, messageId);
+    await publishUpdate(request.log, roomId, fresh);
+    return { message: fresh };
+  });
+
+  // ---------- TAKE MY REACTION BACK ----------
+  app.delete("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth }, async (request, reply) => {
+    const params = messageParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const { id: roomId, messageId } = params.data;
+    const me = request.user.sub;
+
+    const message = await findMessage(roomId, messageId, me);
+    if (!message) return reply.status(404).send({ error: "Message not found" });
+
+    const removed = await db
+      .delete(messageReactions)
+      .where(and(eq(messageReactions.messageId, messageId), eq(messageReactions.userId, me)))
+      .returning({ messageId: messageReactions.messageId });
+
+    const fresh = await loadMessage(roomId, messageId);
+    if (removed.length > 0) await publishUpdate(request.log, roomId, fresh);
+    return { message: fresh };
   });
 };
