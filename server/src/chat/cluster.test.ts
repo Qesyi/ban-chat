@@ -412,6 +412,44 @@ describe("editing and deleting a group, live", () => {
     expect(quin.inbox).toHaveLength(0);
   });
 
+  it("ticks: a DM receipt reaches both people live, and only a READ clears badges on my other tabs", async () => {
+    const rhea = await connectTo(serverA, "rhea");
+    const stan = await connectTo(serverB, "stan");
+
+    const dm = await postAs(serverA, rhea.token, "/dms", { username: stan.username });
+    const roomId = dm.json().room.id as string;
+    await rhea.next(); // "room_added" for both
+    await stan.next();
+    await join(rhea, roomId);
+    await join(stan, roomId);
+    await waitForListeners(roomId, 2);
+
+    rhea.sendJson({ type: "send", roomId, content: "hello?" });
+    const sent = (await rhea.next()).message as { id: number };
+    await stan.next(); // the message itself
+
+    // Stan's device receives it: both people hear the receipt. His other tabs hear NOTHING (no badge change).
+    const got = await postAs(serverB, stan.token, `/rooms/${roomId}/receipts`, { delivered: sent.id });
+    expect(got.statusCode).toBe(204);
+    const receipt = { type: "receipt", roomId, userId: stan.userId, deliveredUpTo: sent.id, readUpTo: 0 };
+    expect(await rhea.next()).toEqual(receipt);
+    expect(await stan.next()).toEqual(receipt);
+    await sleep(300);
+    expect(rhea.inbox).toHaveLength(0);
+    expect(stan.inbox).toHaveLength(0);
+
+    // Repeating it changes nothing, so it says nothing.
+    await postAs(serverB, stan.token, `/rooms/${roomId}/receipts`, { delivered: sent.id });
+    await sleep(300);
+    expect(rhea.inbox).toHaveLength(0);
+
+    // Now he READS it: Rhea sees the blue ticks; Stan's other tabs are told to clear the badge.
+    await postAs(serverB, stan.token, `/rooms/${roomId}/receipts`, { read: sent.id });
+    expect(await rhea.next()).toEqual({ ...receipt, readUpTo: sent.id });
+    const stanHeard = [await stan.next(), await stan.next()].map((m) => m.type).sort();
+    expect(stanHeard).toEqual(["receipt", "room_read"]);
+  });
+
   it("deleting a DM from my list cuts me off from it, and a new message from the other person brings it back", async () => {
     const cleo = await connectTo(serverA, "cleo");
     const dax = await connectTo(serverB, "dax");

@@ -24,10 +24,9 @@ export default function ChatScreen({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   // useChat is created AFTER refreshRooms (it needs it), so refreshRooms reaches useChat's
-  // "use the server's unread counts" function through this box, filled in below.
-  const seedUnreadRef = useRef<(counts: Record<string, number>) => void>(() => undefined);
-  const seedFrom = (list: Room[]) =>
-    seedUnreadRef.current(Object.fromEntries(list.filter((r) => r.unreadCount > 0).map((r) => [r.id, r.unreadCount])));
+  // "use the server's unread counts and ticks" function through this box, filled in below.
+  const seedRef = useRef<(list: Room[]) => void>(() => undefined);
+  const seedFrom = (list: Room[]) => seedRef.current(list);
 
   const refreshRooms = useCallback(async () => {
     const list = await api.rooms();
@@ -42,8 +41,10 @@ export default function ChatScreen({
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
-  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage, seedUnread } = useChat({
+  const dmRoomIds = useMemo(() => rooms.filter((r) => r.type === "direct").map((r) => r.id), [rooms]);
+  const chat = useChat({
     roomIds,
+    dmRoomIds,
     activeRoomId: activeId,
     userId: user.id,
     onSessionExpired,
@@ -53,9 +54,11 @@ export default function ChatScreen({
       refreshRooms().catch(() => undefined);
     },
   });
+  const { messagesByRoom, unread, receipts, status, notice, send, markRead, forgetRoom, applyMessage, seedFromRooms } =
+    chat;
 
   useEffect(() => {
-    seedUnreadRef.current = seedUnread;
+    seedRef.current = seedFromRooms;
   });
 
   // Which rooms am I allowed in? The server tells us.
@@ -170,6 +173,7 @@ export default function ChatScreen({
               title={roomLabel(activeRoom)}
               user={user}
               messages={messagesByRoom[activeRoom.id] ?? []}
+              receipt={receipts[activeRoom.id]}
               status={status}
               notice={notice}
               onSend={(content) => send(activeRoom.id, content)}

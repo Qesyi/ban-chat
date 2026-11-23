@@ -1,10 +1,10 @@
 import type { FastifyBaseLogger, FastifyPluginAsync } from "fastify";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { messages, roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
-import { userTopic, type RoomBus } from "./bus.js";
+import { roomTopic, userTopic, type RoomBus } from "./bus.js";
 import { validationError } from "../http-errors.js";
 import { GENERAL_ROOM_NAME } from "./general.js";
 import {
@@ -92,6 +92,10 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         description: rooms.description,
         otherUsername: otherUser.username,
         otherAbout: otherUser.about,
+        // DMs only (null for groups): how far the OTHER person has received / read. These drive
+        // the sender's ticks.
+        otherDeliveredUpTo: other.lastDeliveredId,
+        otherReadUpTo: other.lastReadId,
         isSystem: rooms.isSystem,
         // These only decide which buttons the screen shows. (The server still checks on every
         // request; this is just so we don't show a button that always fails.)
@@ -211,7 +215,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     return reply.status(204).send();
   });
 
-  // ---------- "I'VE READ UP TO HERE" (any member) ----------
+  // ---------- "I'VE RECEIVED / READ UP TO HERE" (any member) ----------
   app.post("/rooms/:id/receipts", { preHandler: requireAuth }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
@@ -219,22 +223,64 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (!body.success) return reply.status(400).send(validationError(body.error.issues));
     const roomId = params.data.id;
     const me = request.user.sub;
+    const { read, delivered } = body.data;
 
-    if (!(await loadMyRoom(roomId, me))) return reply.status(404).send({ error: "Room not found" });
+    const room = await loadMyRoom(roomId, me);
+    if (!room) return reply.status(404).send({ error: "Room not found" });
 
-    // Two safety rules, both inside one SQL statement:
-    //  - greatest(): the bookmark only moves FORWARD (a late, older report can't un-read anything);
+    const before = (
+      await db
+        .select({ lastReadId: roomMembers.lastReadId, lastDeliveredId: roomMembers.lastDeliveredId })
+        .from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)))
+        .limit(1)
+    )[0];
+
+    // Two safety rules, both inside the SQL:
+    //  - greatest(): a marker only ever moves FORWARD (a late, older report can't undo anything);
     //  - least(..., newest message id): a client can't claim to have read messages that don't
     //    exist yet, which would silently mark FUTURE messages as read.
-    await db
-      .update(roomMembers)
-      .set({
-        lastReadId: sql`greatest(${roomMembers.lastReadId}, least(${body.data.read}, coalesce((select max(${messages.id}) from ${messages} where ${messages.roomId} = ${roomId}), 0)))`,
-      })
-      .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)));
+    const newest = sql`coalesce((select max(${messages.id}) from ${messages} where ${messages.roomId} = ${roomId}), 0)`;
+    const readTo = read === undefined ? undefined : sql`least(${read}, ${newest})`;
+    const deliveredTo = delivered === undefined ? undefined : sql`least(${delivered}, ${newest})`;
 
-    // My other tabs and devices clear their badge for this room too.
-    await notifyUsers(request.log, [me], { type: "room_read", roomId });
+    const changes: { lastReadId?: SQL; lastDeliveredId?: SQL } = {};
+    if (readTo) changes.lastReadId = sql`greatest(${roomMembers.lastReadId}, ${readTo})`;
+    // Whatever I have READ I have also RECEIVED.
+    const received = [deliveredTo, readTo].filter((part): part is SQL => part !== undefined);
+    changes.lastDeliveredId = sql`greatest(${roomMembers.lastDeliveredId}, ${sql.join(received, sql`, `)})`;
+
+    const after = (
+      await db
+        .update(roomMembers)
+        .set(changes)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, me)))
+        .returning({ lastReadId: roomMembers.lastReadId, lastDeliveredId: roomMembers.lastDeliveredId })
+    )[0];
+
+    // Reading (not just receiving) clears the badge on my other tabs and devices.
+    if (read !== undefined) await notifyUsers(request.log, [me], { type: "room_read", roomId });
+
+    // Ticks exist in DMs only, so only DMs announce receipts (to the room: both people listen).
+    // Skipped when nothing moved, so a repeated report is silent.
+    const moved =
+      after !== undefined &&
+      (before === undefined ||
+        after.lastReadId !== before.lastReadId ||
+        after.lastDeliveredId !== before.lastDeliveredId);
+    if (room.type === "direct" && after && moved) {
+      try {
+        await opts.bus.publish(roomTopic(roomId), {
+          type: "receipt",
+          roomId,
+          userId: me,
+          deliveredUpTo: after.lastDeliveredId,
+          readUpTo: after.lastReadId,
+        });
+      } catch (err) {
+        request.log.warn({ err }, "failed to publish receipt"); // the markers are saved; ticks catch up on reload
+      }
+    }
     return reply.status(204).send();
   });
 

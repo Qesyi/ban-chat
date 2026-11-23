@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
-import type { ConnectionStatus } from "./useChat.ts";
+import type { ConnectionStatus, Receipt } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
-import MessageBubble from "./MessageBubble.tsx";
+import MessageBubble, { type Tick } from "./MessageBubble.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
 
@@ -14,6 +14,7 @@ export default function ChatRoom({
   title,
   user,
   messages,
+  receipt,
   status,
   notice,
   onSend,
@@ -34,6 +35,7 @@ export default function ChatRoom({
   title: string;
   user: User;
   messages: ChatMessage[];
+  receipt: Receipt | undefined; // DMs: how far the other person has received / read
   status: ConnectionStatus;
   notice: string | null;
   onSend: (content: string) => boolean;
@@ -84,6 +86,15 @@ export default function ChatRoom({
       setDeleteChatError(errorText(err));
       setConfirmDeleteChat(false);
     }
+  };
+
+  // ✓ sent, ✓✓ received, blue ✓✓ read. Only in DMs; a group shows a single ✓.
+  const tickFor = (m: ChatMessage): Tick | null => {
+    if (m.userId !== user.id || m.deletedAt) return null;
+    if (room.type !== "direct" || !receipt) return "sent";
+    if (m.id <= receipt.read) return "read";
+    if (m.id <= receipt.delivered) return "delivered";
+    return "sent";
   };
 
   const online = status === "open";
@@ -176,6 +187,7 @@ export default function ChatRoom({
             key={m.id}
             message={m}
             mine={m.userId === user.id}
+            tick={tickFor(m)}
             showName={m.userId !== user.id && room.type === "group"}
             onEdit={(content) => onEditMessage(m.id, content)}
             onDelete={() => onDeleteMessage(m.id)}

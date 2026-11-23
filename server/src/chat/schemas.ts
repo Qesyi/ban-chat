@@ -19,8 +19,11 @@ export const updateRoomSchema = z
   })
   .refine((v) => v.name !== undefined || v.description !== undefined, { message: "Nothing to change" });
 export const setRoleSchema = z.object({ role: z.enum(["member", "admin"]) });
-// "I have read / seen up to message N." (More kinds of receipt come in the next step.)
-export const receiptSchema = z.object({ read: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) });
+// "I have received / read up to message N." Send either or both.
+const messageId = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+export const receiptSchema = z
+  .object({ read: messageId.optional(), delivered: messageId.optional() })
+  .refine((v) => v.read !== undefined || v.delivered !== undefined, { message: "Nothing to report" });
 export const transferSchema = z.object({ userId: z.uuid() });
 export const addMemberSchema = z.object({ username });
 export const createDmSchema = z.object({ username });

@@ -17,6 +17,9 @@ export type Room = {
   canManage: boolean;
   // Messages from other people I haven't read yet (the server counts, so it survives a reload).
   unreadCount: number;
+  // DMs only (null for groups): how far the OTHER person has received / read. Drives my ticks.
+  otherDeliveredUpTo: number | null;
+  otherReadUpTo: number | null;
   // The system room (#general): nobody can leave it.
   isSystem: boolean;
 };
@@ -94,9 +97,9 @@ export const api = {
     request<{ room: { id: string } }>(`/rooms/${roomId}`, { method: "PATCH", body: changes }),
   // Delete a DM from MY list (the other person keeps theirs).
   hideRoom: (roomId: string) => request<void>(`/rooms/${roomId}/hide`, { method: "POST" }),
-  // "I have read up to message N in this room."
-  sendReceipt: (roomId: string, read: number) =>
-    request<void>(`/rooms/${roomId}/receipts`, { method: "POST", body: { read } }),
+  // "I have received / read up to message N in this room." (Reading also counts as received.)
+  sendReceipt: (roomId: string, report: { read?: number; delivered?: number }) =>
+    request<void>(`/rooms/${roomId}/receipts`, { method: "POST", body: report }),
   editMessage: (roomId: string, messageId: number, content: string) =>
     request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}`, {
       method: "PATCH",

@@ -71,6 +71,13 @@
       "when": 1795421387734,
       "tag": "0009_lazy_pepper_potts",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795421988076,
+      "tag": "0010_rich_iron_fist",
+      "breakpoints": true
     }
   ]
 }

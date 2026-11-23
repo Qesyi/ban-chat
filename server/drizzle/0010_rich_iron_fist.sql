@@ -1,0 +1,1 @@
+ALTER TABLE "room_members" ADD COLUMN "last_delivered_id" bigint DEFAULT 0 NOT NULL;

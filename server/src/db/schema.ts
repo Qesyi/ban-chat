@@ -93,6 +93,8 @@ export const roomMembers = pgTable(
     // The unread badge = messages after this (and after clearedBeforeId) that others wrote.
     // It only ever moves FORWARD.
     lastReadId: bigint("last_read_id", { mode: "number" }).notNull().default(0),
+    // "My device has received up to here": drives the sender's double tick. Reading implies it.
+    lastDeliveredId: bigint("last_delivered_id", { mode: "number" }).notNull().default(0),
     clearedBeforeId: bigint("cleared_before_id", { mode: "number" }),
   },
   (t) => [

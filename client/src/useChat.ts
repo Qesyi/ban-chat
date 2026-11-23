@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "./api.ts";
+import { api, ApiError, type Room } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
 
 export type ConnectionStatus = "connecting" | "open" | "reconnecting";
+
+// How far the OTHER person in a DM has received / read (message ids). Read implies received.
+export type Receipt = { delivered: number; read: number };
 
 type ServerMessage =
   | { type: "welcome" }
@@ -12,6 +15,7 @@ type ServerMessage =
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
   | { type: "room_updated"; roomId: string } // a room's name, description or admins changed
+  | { type: "receipt"; roomId: string; userId: string; deliveredUpTo: number; readUpTo: number }
   | { type: "room_read"; roomId: string } // I read this room (maybe on another tab or device)
   | { type: "room_hidden"; roomId: string } // I deleted this chat from my list (maybe in another tab)
   | { type: "error"; code: string; message: string };
@@ -44,6 +48,7 @@ function retryDelay(attempt: number): number {
 
 type Options = {
   roomIds: string[]; // every room we're a member of: we listen to ALL of them
+  dmRoomIds: string[]; // the direct chats among them: only those have ticks
   activeRoomId: string | null; // the one on screen (no unread badge for it)
   userId: string;
   onSessionExpired: () => void;
@@ -52,9 +57,10 @@ type Options = {
 };
 
 // ONE connection for the whole app. Like a phone line that stays up while you flip between chats.
-export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoomsChanged }: Options) {
+export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExpired, onRoomsChanged }: Options) {
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
   const [unread, setUnread] = useState<Record<string, number>>({});
+  const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -67,6 +73,8 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
   const visibleRef = useRef(visible);
   // The newest message id we've already reported as read, per room (so we don't repeat ourselves).
   const reportedRef = useRef<Record<string, number>>({});
+  // Same idea for "received" (DMs): the newest message id from the other person we've reported.
+  const deliveredRef = useRef<Record<string, number>>({});
 
   // Latest values for code that must not restart the connection when they change.
   const roomIdsRef = useRef(roomIds);
@@ -118,21 +126,46 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
   }, []);
 
-  // The server knows the true unread counts (they survive a reload). Use them for every room
-  // except the one we're looking at.
-  const seedUnread = useCallback((counts: Record<string, number>) => {
-    setUnread(() => {
-      const next = { ...counts };
-      const active = activeRef.current;
-      if (active && visibleRef.current) delete next[active];
-      return next;
+  // Markers only ever move forward, so keep the larger of what we have and what we're told.
+  const mergeReceipt = useCallback((roomId: string, delivered: number, read: number) => {
+    setReceipts((prev) => {
+      const cur = prev[roomId];
+      const next = { delivered: Math.max(cur?.delivered ?? 0, delivered, read), read: Math.max(cur?.read ?? 0, read) };
+      if (cur && cur.delivered === next.delivered && cur.read === next.read) return prev;
+      return { ...prev, [roomId]: next };
     });
   }, []);
+
+  // The server knows the true unread counts (they survive a reload) and how far the other person
+  // in each DM has received / read. Use that for every room except the one we're looking at.
+  const seedFromRooms = useCallback(
+    (list: Room[]) => {
+      setUnread(() => {
+        const next: Record<string, number> = {};
+        for (const r of list) if (r.unreadCount > 0) next[r.id] = r.unreadCount;
+        const active = activeRef.current;
+        if (active && visibleRef.current) delete next[active];
+        return next;
+      });
+      for (const r of list) {
+        if (typeof r.otherDeliveredUpTo === "number" && typeof r.otherReadUpTo === "number") {
+          mergeReceipt(r.id, r.otherDeliveredUpTo, r.otherReadUpTo);
+        }
+      }
+    },
+    [mergeReceipt],
+  );
 
   // Drop everything we hold for a room (used when a room is removed, or I delete a DM from my list).
   const forgetRoom = useCallback((roomId: string) => {
     joinedRef.current.delete(roomId);
     delete reportedRef.current[roomId];
+    delete deliveredRef.current[roomId];
+    setReceipts((prev) => {
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
     setMessagesByRoom((prev) => {
       const next = { ...prev };
       delete next[roomId];
@@ -198,6 +231,10 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
             }
             break;
           }
+          case "receipt":
+            // My own reports come back to me too (the room hears everything): only the OTHER person's matter.
+            if (msg.userId !== userIdRef.current) mergeReceipt(msg.roomId, msg.deliveredUpTo, msg.readUpTo);
+            break;
           case "room_read":
             setUnread((prev) => (prev[msg.roomId] ? { ...prev, [msg.roomId]: 0 } : prev));
             break;
@@ -254,7 +291,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [joinPending, showNotice, forgetRoom, applyMessage]);
+  }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
   const send = useCallback((roomId: string, content: string): boolean => {
@@ -278,7 +315,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     if ((reportedRef.current[activeRoomId] ?? 0) >= latestId) return;
     const timer = setTimeout(() => {
       api
-        .sendReceipt(activeRoomId, latestId)
+        .sendReceipt(activeRoomId, { read: latestId })
         .then(() => {
           reportedRef.current[activeRoomId] = Math.max(reportedRef.current[activeRoomId] ?? 0, latestId);
         })
@@ -287,5 +324,25 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     return () => clearTimeout(timer);
   }, [activeRoomId, visible, latestId]);
 
-  return { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage, seedUnread };
+  // "My device received it": in DMs, tell the server the newest message from the other person that
+  // has arrived here (live, or in the history loaded when we join). That is what turns their ✓ into ✓✓,
+  // even if this tab is in the background. It also covers people who were offline and just came back.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      for (const roomId of dmRoomIds) {
+        let newest = 0;
+        for (const m of messagesByRoom[roomId] ?? []) if (m.userId !== userId && m.id > newest) newest = m.id;
+        if (newest <= (deliveredRef.current[roomId] ?? 0)) continue;
+        api
+          .sendReceipt(roomId, { delivered: newest })
+          .then(() => {
+            deliveredRef.current[roomId] = Math.max(deliveredRef.current[roomId] ?? 0, newest);
+          })
+          .catch(() => undefined); // not critical: we retry the next time something changes
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [messagesByRoom, dmRoomIds, userId]);
+
+  return { messagesByRoom, unread, receipts, status, notice, send, markRead, forgetRoom, applyMessage, seedFromRooms };
 }

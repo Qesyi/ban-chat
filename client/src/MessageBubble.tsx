@@ -11,17 +11,22 @@ function formatTime(iso: string) {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+// ✓ sent, ✓✓ received, blue ✓✓ read.
+export type Tick = "sent" | "delivered" | "read";
+
 const action = "text-[11px] underline-offset-2 opacity-70 hover:underline hover:opacity-100 disabled:opacity-40";
 
 export default function MessageBubble({
   message,
   mine,
+  tick,
   showName,
   onEdit,
   onDelete,
 }: {
   message: ChatMessage;
   mine: boolean;
+  tick: Tick | null;
   showName: boolean;
   onEdit: (content: string) => Promise<void>;
   onDelete: () => Promise<void>;
@@ -120,7 +125,7 @@ export default function MessageBubble({
           </p>
         )}
 
-        <div className="mt-0.5 flex items-center justify-end gap-2 text-[10px] opacity-60">
+        <div className="mt-0.5 flex items-center justify-end gap-2 text-[10px]">
           {mine && !deleted && !editing && !confirmDelete && (
             <>
               {canEdit && (
@@ -153,8 +158,16 @@ export default function MessageBubble({
               </button>
             </>
           )}
-          {message.editedAt && !deleted && <span>edited</span>}
-          <span>{formatTime(message.createdAt)}</span>
+          {message.editedAt && !deleted && <span className="opacity-60">edited</span>}
+          <span className="opacity-60">{formatTime(message.createdAt)}</span>
+          {tick && (
+            <span
+              aria-label={tick === "sent" ? "Sent" : tick === "delivered" ? "Delivered" : "Read"}
+              className={tick === "read" ? "font-bold text-sky-300" : "opacity-60"}
+            >
+              {tick === "sent" ? "✓" : "✓✓"}
+            </span>
+          )}
         </div>
       </div>
     </div>
