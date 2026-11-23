@@ -358,6 +358,43 @@ describe("editing and deleting a group, live", () => {
     await waitForListeners(roomId, 0); // both servers hung up on the dead room
   });
 
+  it("an edit and a delete reach everyone in the room, even on another server", async () => {
+    const nora = await connectTo(serverA, "nora");
+    const omar = await connectTo(serverB, "omar");
+
+    const made = await postAs(serverA, nora.token, "/rooms", { name: `${ROOM_NAME}_me1` });
+    const roomId = made.json().room.id as string;
+    await nora.next(); // "room_added"
+    await postAs(serverA, nora.token, `/rooms/${roomId}/members`, { username: omar.username });
+    await omar.next();
+    await join(nora, roomId);
+    await join(omar, roomId);
+    await waitForListeners(roomId, 2);
+
+    nora.sendJson({ type: "send", roomId, content: "frist post" });
+    const sent = (await nora.next()).message as { id: number };
+    await omar.next(); // the original message
+    const url = `/rooms/${roomId}/messages/${sent.id}`;
+
+    const edited = await patchAs(serverA, nora.token, url, { content: "first post" });
+    expect(edited.statusCode).toBe(200);
+    for (const person of [nora, omar]) {
+      const note = await person.next();
+      expect(note.type).toBe("message_updated");
+      expect(note.message).toMatchObject({ id: sent.id, content: "first post", deletedAt: null });
+      expect(note.message.editedAt).not.toBeNull();
+    }
+
+    const gone = await deleteAs(serverB, nora.token, url);
+    expect(gone.statusCode).toBe(204);
+    for (const person of [nora, omar]) {
+      const note = await person.next();
+      expect(note.type).toBe("message_updated");
+      expect(note.message).toMatchObject({ id: sent.id, content: "" });
+      expect(note.message.deletedAt).not.toBeNull();
+    }
+  });
+
   it("deleting a DM from my list cuts me off from it, and a new message from the other person brings it back", async () => {
     const cleo = await connectTo(serverA, "cleo");
     const dax = await connectTo(serverB, "dax");

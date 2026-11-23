@@ -111,8 +111,14 @@ export const messages = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // Emptied ("") when the author deletes the message for everyone: the text is really gone.
     content: text("content").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // Set when the author edits the text. The screen shows "edited".
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    // Set when the author deletes the message for everyone. The row stays (so order, and later
+    // replies to it, still make sense) but the screen shows "This message was deleted".
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     // "Show me the latest messages in room X" is THE query this app runs constantly.

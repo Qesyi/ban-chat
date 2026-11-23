@@ -9,6 +9,7 @@ import { env } from "./config.js";
 import { authRoutes } from "./auth/routes.js";
 import { wsRoutes } from "./ws/routes.js";
 import { roomRoutes } from "./chat/routes.js";
+import { messageRoutes } from "./chat/message-routes.js";
 import { RoomBus } from "./chat/bus.js";
 import { createRegistry } from "./chat/registry.js";
 import { registerMembershipSweep } from "./chat/sweep.js";
@@ -93,6 +94,7 @@ export function buildApp(options: AppOptions = {}) {
   });
 
   app.register(roomRoutes, { bus });
+  app.register(messageRoutes, { bus });
   app.register(wsRoutes, {
     messageLimit: options.wsMessageLimit ?? DEFAULT_MESSAGE_LIMIT,
     registry,

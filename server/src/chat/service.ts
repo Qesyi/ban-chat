@@ -10,9 +10,54 @@ export type ChatMessage = {
   roomId: string;
   userId: string;
   username: string;
-  content: string;
+  content: string; // "" once deleted
   createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
 };
+
+type MessageRow = {
+  id: number;
+  roomId: string;
+  userId: string;
+  username: string;
+  content: string;
+  createdAt: Date;
+  editedAt: Date | null;
+  deletedAt: Date | null;
+};
+
+// Database row -> what clients receive (dates become ISO strings).
+export function toChatMessage(r: MessageRow): ChatMessage {
+  return {
+    ...r,
+    createdAt: r.createdAt.toISOString(),
+    editedAt: r.editedAt?.toISOString() ?? null,
+    deletedAt: r.deletedAt?.toISOString() ?? null,
+  };
+}
+
+const messageColumns = {
+  id: messages.id,
+  roomId: messages.roomId,
+  userId: messages.userId,
+  username: users.username,
+  content: messages.content,
+  createdAt: messages.createdAt,
+  editedAt: messages.editedAt,
+  deletedAt: messages.deletedAt,
+};
+
+// One message, in the shape clients receive (or undefined if it is not in that room).
+export async function loadMessage(roomId: string, messageId: number): Promise<ChatMessage | undefined> {
+  const rows = await db
+    .select(messageColumns)
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.userId))
+    .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
+    .limit(1);
+  return rows[0] ? toChatMessage(rows[0]) : undefined;
+}
 
 // THE guest-list check. Primary key (roomId, userId) makes this a fast lookup.
 export async function isMember(roomId: string, userId: string): Promise<boolean> {
@@ -37,7 +82,7 @@ export async function saveMessage(input: {
     .returning({ id: messages.id, createdAt: messages.createdAt });
   const row = rows[0];
   if (!row) throw new Error("Insert returned no row");
-  return { ...input, id: row.id, createdAt: row.createdAt.toISOString() };
+  return { ...input, id: row.id, createdAt: row.createdAt.toISOString(), editedAt: null, deletedAt: null };
 }
 
 // A chat someone deleted from their list comes back when a new message arrives.
@@ -67,18 +112,11 @@ export async function recentMessages(
   const clearedBefore = markerRows[0]?.clearedBeforeId ?? 0;
 
   const rows = await db
-    .select({
-      id: messages.id,
-      roomId: messages.roomId,
-      userId: messages.userId,
-      username: users.username,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
+    .select(messageColumns)
     .from(messages)
     .innerJoin(users, eq(users.id, messages.userId))
     .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore)))
     .orderBy(desc(messages.id))
     .limit(limit);
-  return rows.reverse().map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+  return rows.reverse().map(toChatMessage);
 }

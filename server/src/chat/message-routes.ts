@@ -1,0 +1,109 @@
+import type { FastifyPluginAsync } from "fastify";
+import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "../db/client.js";
+import { messages } from "../db/schema.js";
+import { requireAuth } from "../auth/guard.js";
+import { validationError } from "../http-errors.js";
+import { MAX_MESSAGE_LENGTH } from "../ws/messages.js";
+import { roomTopic, type RoomBus } from "./bus.js";
+import { isMember, loadMessage } from "./service.js";
+
+// How long after sending an author may still edit (like WhatsApp). Deleting has no time limit.
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+const messageParamsSchema = z.object({
+  id: z.uuid(),
+  messageId: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+const editSchema = z.object({ content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH) });
+
+export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
+  // Everyone in the room needs to see an edit or a delete, so it goes to the ROOM's topic (not
+  // someone's personal mailbox). BEST EFFORT: the database already holds the truth, and anyone
+  // who misses the note sees the right text the next time they load the room.
+  const publishUpdate = async (log: typeof app.log, roomId: string, message: unknown) => {
+    try {
+      await opts.bus.publish(roomTopic(roomId), { type: "message_updated", message });
+    } catch (err) {
+      log.warn({ err }, "failed to publish message update");
+    }
+  };
+
+  // The message, but only if `me` is on the guest list of ITS room (otherwise "no such message").
+  const findMessage = async (roomId: string, messageId: number, me: string) => {
+    if (!(await isMember(roomId, me))) return undefined;
+    const rows = await db
+      .select({
+        userId: messages.userId,
+        content: messages.content,
+        createdAt: messages.createdAt,
+        deletedAt: messages.deletedAt,
+      })
+      .from(messages)
+      .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
+      .limit(1);
+    return rows[0];
+  };
+
+  // ---------- EDIT MY MESSAGE ----------
+  app.patch("/rooms/:id/messages/:messageId", { preHandler: requireAuth }, async (request, reply) => {
+    const params = messageParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const body = editSchema.safeParse(request.body);
+    if (!body.success) return reply.status(400).send(validationError(body.error.issues));
+    const { id: roomId, messageId } = params.data;
+    const me = request.user.sub;
+
+    // Outsiders and unknown messages look the same: 404.
+    const message = await findMessage(roomId, messageId, me);
+    if (!message) return reply.status(404).send({ error: "Message not found" });
+    // You can see this message, so telling you it isn't yours leaks nothing.
+    if (message.userId !== me) return reply.status(403).send({ error: "You can only edit your own messages" });
+    if (message.deletedAt) return reply.status(409).send({ error: "This message was deleted" });
+    if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) {
+      return reply.status(403).send({ error: "Messages can only be edited for 15 minutes after sending" });
+    }
+
+    // Saving the same text again changes nothing, so it is not an "edit".
+    if (body.data.content === message.content) {
+      return { message: await loadMessage(roomId, messageId) };
+    }
+
+    // "AND deleted_at IS NULL": if someone deletes it at the same instant, the delete wins.
+    const updated = await db
+      .update(messages)
+      .set({ content: body.data.content, editedAt: new Date() })
+      .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+      .returning({ id: messages.id });
+    if (updated.length === 0) return reply.status(409).send({ error: "This message was deleted" });
+
+    const fresh = await loadMessage(roomId, messageId);
+    await publishUpdate(request.log, roomId, fresh);
+    return { message: fresh };
+  });
+
+  // ---------- DELETE MY MESSAGE, FOR EVERYONE ----------
+  app.delete("/rooms/:id/messages/:messageId", { preHandler: requireAuth }, async (request, reply) => {
+    const params = messageParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const { id: roomId, messageId } = params.data;
+    const me = request.user.sub;
+
+    const message = await findMessage(roomId, messageId, me);
+    if (!message) return reply.status(404).send({ error: "Message not found" });
+    if (message.userId !== me) return reply.status(403).send({ error: "You can only delete your own messages" });
+    if (message.deletedAt) return reply.status(204).send(); // already gone: nothing to do
+
+    // The text is REALLY removed from the database (not just hidden). The empty row stays so the
+    // order of the chat doesn't shift.
+    const updated = await db
+      .update(messages)
+      .set({ content: "", deletedAt: new Date() })
+      .where(and(eq(messages.id, messageId), isNull(messages.deletedAt)))
+      .returning({ id: messages.id });
+
+    if (updated.length > 0) await publishUpdate(request.log, roomId, await loadMessage(roomId, messageId));
+    return reply.status(204).send();
+  });
+};

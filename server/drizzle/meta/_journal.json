@@ -57,6 +57,13 @@
       "when": 1795419752917,
       "tag": "0007_third_rhodey",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795420452504,
+      "tag": "0008_melted_silver_samurai",
+      "breakpoints": true
     }
   ]
 }

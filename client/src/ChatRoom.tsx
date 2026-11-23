@@ -5,12 +5,9 @@ import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
+import MessageBubble from "./MessageBubble.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
-
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
 
 export default function ChatRoom({
   room,
@@ -23,6 +20,8 @@ export default function ChatRoom({
   onAddMember,
   loadMembers,
   onRemoveMember,
+  onEditMessage,
+  onDeleteMessage,
   onDeleteChat,
   onEditRoom,
   onSetRole,
@@ -41,6 +40,8 @@ export default function ChatRoom({
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
+  onEditMessage: (messageId: number, content: string) => Promise<void>;
+  onDeleteMessage: (messageId: number) => Promise<void>;
   onDeleteChat: () => Promise<void>;
   onEditRoom: (changes: { name?: string; description?: string }) => Promise<void>;
   onSetRole: (userId: string, role: "admin" | "member") => Promise<void>;
@@ -170,27 +171,16 @@ export default function ChatRoom({
         {messages.length === 0 && (
           <p className="text-center text-sm text-zinc-500">No messages yet. Say hello!</p>
         )}
-        {messages.map((m) => {
-          const mine = m.userId === user.id;
-          return (
-            <div key={m.id} className={mine ? "flex justify-end" : "flex justify-start"}>
-              <div
-                className={
-                  "max-w-[75%] rounded-2xl px-3 py-2 " +
-                  (mine
-                    ? "bg-violet-600 text-white"
-                    : "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100")
-                }
-              >
-                {!mine && room.type === "group" && (
-                  <p className="text-xs font-semibold opacity-70">{m.username}</p>
-                )}
-                <p className="break-words whitespace-pre-wrap">{m.content}</p>
-                <p className="mt-0.5 text-right text-[10px] opacity-60">{formatTime(m.createdAt)}</p>
-              </div>
-            </div>
-          );
-        })}
+        {messages.map((m) => (
+          <MessageBubble
+            key={m.id}
+            message={m}
+            mine={m.userId === user.id}
+            showName={m.userId !== user.id && room.type === "group"}
+            onEdit={(content) => onEditMessage(m.id, content)}
+            onDelete={() => onDeleteMessage(m.id)}
+          />
+        ))}
         <div ref={bottomRef} />
       </div>
 

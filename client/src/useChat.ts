@@ -8,6 +8,7 @@ type ServerMessage =
   | { type: "welcome" }
   | { type: "joined"; roomId: string; history: ChatMessage[] }
   | { type: "message"; message: ChatMessage }
+  | { type: "message_updated"; message: ChatMessage } // someone edited or deleted a message
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
   | { type: "room_updated"; roomId: string } // a room's name, description or admins changed
@@ -93,6 +94,11 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
 
   // A new room appeared (we created it, or opened a DM): join it on the existing connection.
   const roomKey = roomIds.join(",");
+  // Show the newest version of a message (after an edit or delete). Same id, so it replaces the old one.
+  const applyMessage = useCallback((m: ChatMessage) => {
+    setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
+  }, []);
+
   // Drop everything we hold for a room (used when a room is removed, or I delete a DM from my list).
   const forgetRoom = useCallback((roomId: string) => {
     joinedRef.current.delete(roomId);
@@ -161,6 +167,9 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
             }
             break;
           }
+          case "message_updated":
+            applyMessage(msg.message);
+            break;
           case "room_added":
           case "room_updated":
             roomsChangedRef.current();
@@ -211,7 +220,7 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [joinPending, showNotice, forgetRoom]);
+  }, [joinPending, showNotice, forgetRoom, applyMessage]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
   const send = useCallback((roomId: string, content: string): boolean => {
@@ -226,5 +235,5 @@ export function useChat({ roomIds, activeRoomId, userId, onSessionExpired, onRoo
     setUnread((prev) => (prev[roomId] ? { ...prev, [roomId]: 0 } : prev));
   }, []);
 
-  return { messagesByRoom, unread, status, notice, send, markRead, forgetRoom };
+  return { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage };
 }

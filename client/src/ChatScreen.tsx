@@ -36,7 +36,7 @@ export default function ChatScreen({
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
-  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom } = useChat({
+  const { messagesByRoom, unread, status, notice, send, markRead, forgetRoom, applyMessage } = useChat({
     roomIds,
     activeRoomId: activeId,
     userId: user.id,
@@ -165,6 +165,15 @@ export default function ChatScreen({
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
+              onEditMessage={async (messageId, content) => {
+                applyMessage(await guard(() => api.editMessage(activeRoom.id, messageId, content)));
+              }}
+              onDeleteMessage={async (messageId) => {
+                await guard(() => api.deleteMessage(activeRoom.id, messageId));
+                // Show the placeholder now; everyone else gets it through the live note.
+                const old = (messagesByRoom[activeRoom.id] ?? []).find((m) => m.id === messageId);
+                if (old) applyMessage({ ...old, content: "", deletedAt: new Date().toISOString() });
+              }}
               onDeleteChat={async () => {
                 await guard(() => api.hideRoom(activeRoom.id));
                 forgetRoom(activeRoom.id); // don't wait for the note

@@ -1,3 +1,5 @@
+import type { ChatMessage } from "./types.ts";
+
 export type User = { id: string; username: string; email: string; about: string };
 export type Room = {
   id: string;
@@ -90,6 +92,13 @@ export const api = {
     request<{ room: { id: string } }>(`/rooms/${roomId}`, { method: "PATCH", body: changes }),
   // Delete a DM from MY list (the other person keeps theirs).
   hideRoom: (roomId: string) => request<void>(`/rooms/${roomId}/hide`, { method: "POST" }),
+  editMessage: (roomId: string, messageId: number, content: string) =>
+    request<{ message: ChatMessage }>(`/rooms/${roomId}/messages/${messageId}`, {
+      method: "PATCH",
+      body: { content },
+    }).then((r) => r.message),
+  deleteMessage: (roomId: string, messageId: number) =>
+    request<void>(`/rooms/${roomId}/messages/${messageId}`, { method: "DELETE" }),
   deleteRoom: (roomId: string) => request<void>(`/rooms/${roomId}`, { method: "DELETE" }),
   setRole: (roomId: string, userId: string, role: "admin" | "member") =>
     request<void>(`/rooms/${roomId}/members/${userId}`, { method: "PATCH", body: { role } }),
