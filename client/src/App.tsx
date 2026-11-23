@@ -1,0 +1,33 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, type User } from "./api.ts";
+import AuthScreen from "./AuthScreen.tsx";
+import ChatScreen from "./ChatScreen.tsx";
+
+type Session = { status: "loading" } | { status: "anonymous" } | { status: "authenticated"; user: User };
+
+export default function App() {
+  const [session, setSession] = useState<Session>({ status: "loading" });
+
+  // On page load: are we already logged in? (The cookie answers that.)
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .me()
+      .then((user) => !cancelled && setSession({ status: "authenticated", user }))
+      .catch(() => !cancelled && setSession({ status: "anonymous" }));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Stable identities, so child effects don't restart on every render.
+  const goAnonymous = useCallback(() => setSession({ status: "anonymous" }), []);
+
+  if (session.status === "loading") {
+    return <p className="p-6 text-zinc-500">Loading…</p>;
+  }
+  if (session.status === "anonymous") {
+    return <AuthScreen onAuthenticated={(user) => setSession({ status: "authenticated", user })} />;
+  }
+  return <ChatScreen user={session.user} onLogout={goAnonymous} onSessionExpired={goAnonymous} />;
+}

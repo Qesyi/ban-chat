@@ -1,0 +1,16 @@
+import { z } from "zod";
+
+export const MAX_MESSAGE_LENGTH = 2000;
+
+export const clientMessageSchema = z.discriminatedUnion("type", [
+  // "I want to listen to this room (and show me recent history)"
+  z.object({ type: z.literal("join"), roomId: z.uuid() }),
+  // "Post this to the room"
+  z.object({
+    type: z.literal("send"),
+    roomId: z.uuid(),
+    content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),
+  }),
+]);
+
+export type ClientMessage = z.infer<typeof clientMessageSchema>;

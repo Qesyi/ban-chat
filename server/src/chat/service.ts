@@ -1,0 +1,61 @@
+import { and, desc, eq } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { messages, roomMembers, users } from "../db/schema.js";
+
+export const HISTORY_LIMIT = 50;
+
+// What clients receive. Dates are ISO strings because JSON has no Date type.
+export type ChatMessage = {
+  id: number;
+  roomId: string;
+  userId: string;
+  username: string;
+  content: string;
+  createdAt: string;
+};
+
+// THE guest-list check. Primary key (roomId, userId) makes this a fast lookup.
+export async function isMember(roomId: string, userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ userId: roomMembers.userId })
+    .from(roomMembers)
+    .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+// The database assigns the id (the order) and the timestamp. We never invent them.
+export async function saveMessage(input: {
+  roomId: string;
+  userId: string;
+  username: string;
+  content: string;
+}): Promise<ChatMessage> {
+  const rows = await db
+    .insert(messages)
+    .values({ roomId: input.roomId, userId: input.userId, content: input.content })
+    .returning({ id: messages.id, createdAt: messages.createdAt });
+  const row = rows[0];
+  if (!row) throw new Error("Insert returned no row");
+  return { ...input, id: row.id, createdAt: row.createdAt.toISOString() };
+}
+
+// Newest N messages, returned oldest-first so a screen can render them top to bottom.
+// Uses the (roomId, id) index we built in Phase 2.
+export async function recentMessages(roomId: string, limit = HISTORY_LIMIT): Promise<ChatMessage[]> {
+  const rows = await db
+    .select({
+      id: messages.id,
+      roomId: messages.roomId,
+      userId: messages.userId,
+      username: users.username,
+      content: messages.content,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.userId))
+    .where(eq(messages.roomId, roomId))
+    .orderBy(desc(messages.id))
+    .limit(limit);
+  return rows.reverse().map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+}

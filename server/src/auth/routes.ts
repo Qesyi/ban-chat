@@ -1,0 +1,123 @@
+import type { FastifyPluginAsync } from "fastify";
+import bcrypt from "bcrypt";
+import { eq } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { env } from "../config.js";
+import { roomMembers, users } from "../db/schema.js";
+import { ensureGeneralRoom } from "../chat/general.js";
+import { loginSchema, registerSchema } from "./schemas.js";
+import { clearAuthCookie, setAuthCookie } from "./cookies.js";
+import { requireAuth } from "./guard.js";
+
+// Settings handed to us by app.ts (so tests can change the limit).
+type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string } };
+
+// Higher = slower for attackers (and for us). Tests use the minimum (4), because hashing
+// at 12 makes the test suite crawl, and CPU-heavy tests time out when the PC is busy.
+const BCRYPT_ROUNDS = env.NODE_ENV === "test" ? 4 : 12;
+
+// A real bcrypt hash of a throwaway string. If someone logs in with an email that
+// doesn't exist, we still compare against this, so "no such user" takes the same
+// time as "wrong password" and attackers can't tell the difference by timing.
+const DUMMY_HASH = await bcrypt.hash("not-a-real-password", BCRYPT_ROUNDS);
+
+// Drizzle wraps database errors; the original pg error lives in `.cause`.
+function isUniqueViolation(err: unknown): boolean {
+  const e = ((err as { cause?: unknown })?.cause ?? err) as { code?: string };
+  return e?.code === "23505"; // Postgres code for "unique constraint violated"
+}
+
+function validationError(issues: { path: PropertyKey[]; message: string }[]) {
+  return {
+    error: "Invalid input",
+    issues: issues.map((i) => ({ field: i.path.join("."), message: i.message })),
+  };
+}
+
+export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opts) => {
+  // ---------- REGISTER ----------
+  app.post("/auth/register", { config: { rateLimit: opts.rateLimit } }, async (request, reply) => {
+    const parsed = registerSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send(validationError(parsed.error.issues));
+    }
+    const { username, email, password } = parsed.data;
+
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
+    try {
+      // One transaction = all or nothing: a user can never exist without being in #general.
+      const user = await db.transaction(async (tx) => {
+        const rows = await tx
+          .insert(users)
+          .values({ username, email, passwordHash })
+          .returning({ id: users.id, username: users.username, email: users.email });
+        const created = rows[0];
+        if (!created) throw new Error("Insert returned no row");
+
+        const generalId = await ensureGeneralRoom(tx);
+        await tx.insert(roomMembers).values({ roomId: generalId, userId: created.id });
+        return created;
+      });
+
+      setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
+      return reply.status(201).send({ user });
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        return reply.status(409).send({ error: "Username or email is already in use" });
+      }
+      throw err;
+    }
+  });
+
+  // ---------- LOGIN ----------
+  app.post("/auth/login", { config: { rateLimit: opts.rateLimit } }, async (request, reply) => {
+    const parsed = loginSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send(validationError(parsed.error.issues));
+    }
+    const { email, password } = parsed.data;
+
+    const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const user = rows[0];
+
+    // Always run bcrypt, even when the user doesn't exist (see DUMMY_HASH above).
+    const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+
+    if (!user || !passwordOk) {
+      // Same message for both cases: don't reveal which emails have accounts.
+      return reply.status(401).send({ error: "Invalid email or password" });
+    }
+
+    setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
+    return { user: { id: user.id, username: user.username, email: user.email } };
+  });
+
+  // ---------- WHO AM I? ----------
+  app.get("/auth/me", { preHandler: requireAuth }, async (request, reply) => {
+    const rows = await db
+      .select({
+        id: users.id,
+        username: users.username,
+        email: users.email,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.id, request.user.sub))
+      .limit(1);
+    const user = rows[0];
+
+    if (!user) {
+      // Valid wristband, but the person no longer exists (account deleted).
+      clearAuthCookie(reply);
+      return reply.status(401).send({ error: "Not authenticated" });
+    }
+    return { user };
+  });
+
+  // ---------- LOGOUT ----------
+  app.post("/auth/logout", async (_request, reply) => {
+    clearAuthCookie(reply);
+    return reply.status(204).send();
+  });
+};

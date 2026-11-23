@@ -1,0 +1,177 @@
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { RawData } from "ws";
+import { eq } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { users } from "../db/schema.js";
+import { env } from "../config.js";
+import { requireAuth } from "../auth/guard.js";
+import type { RoomBus } from "../chat/bus.js";
+import type { Registry } from "../chat/registry.js";
+import { isMember, recentMessages, saveMessage } from "../chat/service.js";
+import { clientMessageSchema } from "./messages.js";
+import { TokenBucket, type MessageLimit } from "./token-bucket.js";
+
+type WsRoutesOptions = { messageLimit: MessageLimit; registry: Registry; bus: RoomBus };
+
+// How long a polite "goodbye" may take before we hang up on an abusive client.
+const CLOSE_GRACE_MS = 1000;
+
+// Browsers ALWAYS say which website opened the connection. Tools like tests or curl
+// don't, so a missing Origin is allowed; a WRONG Origin never is.
+async function checkOrigin(request: FastifyRequest, reply: FastifyReply) {
+  const origin = request.headers.origin;
+  if (origin !== undefined && origin !== env.CLIENT_ORIGIN) {
+    return reply.status(403).send({ error: "Origin not allowed" });
+  }
+}
+
+export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) => {
+  app.get(
+    "/ws",
+    // These run on the "knock" BEFORE the connection upgrades. Fail here = plain HTTP error.
+    { websocket: true, preValidation: [checkOrigin, requireAuth] },
+    (socket, request) => {
+      // From the verified token, never from anything the client says.
+      const userId = request.user.sub;
+
+      const send = (payload: unknown) => socket.send(JSON.stringify(payload));
+      const sendError = (code: string, message: string, extra: object = {}) =>
+        send({ type: "error", code, message, ...extra });
+
+      // Who is this? (Also catches a valid token for a deleted account.)
+      const userPromise = db
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1)
+        .then((rows) => rows[0]);
+
+      const handle = async (data: RawData, isBinary: boolean) => {
+        if (isBinary) return sendError("bad_message", "Binary messages are not supported");
+
+        let json: unknown;
+        try {
+          json = JSON.parse(data.toString());
+        } catch {
+          return sendError("bad_message", "Message must be valid JSON");
+        }
+
+        const parsed = clientMessageSchema.safeParse(json);
+        if (!parsed.success) {
+          return sendError("bad_message", "Invalid message", {
+            issues: parsed.error.issues.map((i) => ({
+              field: i.path.join("."),
+              message: i.message,
+            })),
+          });
+        }
+
+        const user = await userPromise;
+        if (!user) return; // the welcome step already closed this connection
+        const msg = parsed.data;
+
+        switch (msg.type) {
+          case "join": {
+            // Same answer for "no such room" and "not on the list": don't reveal which rooms exist.
+            if (!(await isMember(msg.roomId, user.id))) {
+              return sendError("not_a_member", "You are not a member of this room", {
+                roomId: msg.roomId,
+              });
+            }
+            // Start listening FIRST (this waits until Redis confirms), then load history. A message
+            // landing in between might arrive twice (live + in history), which clients
+            // de-duplicate by id. The other order could MISS a message, which is worse.
+            await opts.registry.join(msg.roomId, socket);
+            send({ type: "joined", roomId: msg.roomId, history: await recentMessages(msg.roomId) });
+            return;
+          }
+
+          case "send": {
+            // Checked on EVERY send: the guest list can change while you're connected.
+            if (!(await isMember(msg.roomId, user.id))) {
+              opts.registry.leave(msg.roomId, socket); // stop hearing a room you've been removed from
+              return sendError("not_a_member", "You are not a member of this room", {
+                roomId: msg.roomId,
+              });
+            }
+
+            // SAVE first. Only what is safely stored gets shown to anyone.
+            let saved;
+            try {
+              saved = await saveMessage({
+                roomId: msg.roomId,
+                userId: user.id,
+                username: user.username,
+                content: msg.content,
+              });
+            } catch (err) {
+              request.log.error({ err }, "failed to save message");
+              return sendError("save_failed", "Your message could not be saved. Please try again.");
+            }
+
+            // ...THEN publish to Redis. Every server (including this one) delivers its own copy
+            // to its own users, so there is exactly one delivery path.
+            try {
+              await opts.bus.publish(msg.roomId, { type: "message", message: saved });
+            } catch (err) {
+              // The message IS saved; people will see it in history next time they join.
+              request.log.error({ err }, "failed to publish message");
+              sendError(
+                "delivery_delayed",
+                "Your message was saved, but may take a while to reach everyone.",
+              );
+            }
+            return;
+          }
+        }
+      };
+
+      // Attach listeners FIRST and synchronously, so no early message is missed.
+      socket.on("error", (err) => request.log.warn({ err }, "websocket error"));
+      socket.on("close", () => opts.registry.leaveAll(socket));
+
+      // Handle this connection's messages ONE AT A TIME, in arrival order. Otherwise two
+      // quick "send"s could finish their database writes in the wrong order.
+      let queue: Promise<void> = Promise.resolve();
+
+      // Each connection gets its own cup. Checked FIRST, before parsing or any database
+      // work, so a flood costs us almost nothing.
+      const bucket = new TokenBucket(opts.messageLimit.capacity, opts.messageLimit.refillPerSecond);
+      let strikes = 0; // rejected messages in a row
+
+      socket.on("message", (data, isBinary) => {
+        if (!bucket.tryTake()) {
+          strikes++;
+          sendError("rate_limited", "You are sending messages too fast. Please slow down.");
+          // Exactly once, when the limit is first reached.
+          if (strikes === opts.messageLimit.maxStrikes) {
+            // A polite goodbye first, so a well-behaved client learns why...
+            socket.close(1008, "Too many messages");
+            // ...but a flooder won't cooperate, and ws would otherwise wait 30 seconds for its
+            // reply. After a short grace period, cut the line. (No effect if already closed.)
+            setTimeout(() => socket.terminate(), CLOSE_GRACE_MS).unref();
+          }
+          return;
+        }
+        strikes = 0;
+
+        queue = queue
+          .then(() => handle(data, isBinary))
+          .catch((err) => {
+            request.log.error({ err }, "websocket message handler failed");
+            sendError("server_error", "Something went wrong");
+          });
+      });
+
+      // Say hello.
+      void (async () => {
+        const user = await userPromise;
+        if (!user) return socket.close(1008, "Account not found");
+        send({ type: "welcome", user });
+      })().catch((err) => {
+        request.log.error({ err }, "websocket welcome failed");
+        socket.close(1011, "Server error");
+      });
+    },
+  );
+};
