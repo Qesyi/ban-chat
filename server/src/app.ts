@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
+import { Redis } from "ioredis";
 import fastifyCookie from "@fastify/cookie";
 import fastifyJwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
@@ -22,6 +24,10 @@ export type AppOptions = {
   wsMessageLimit?: MessageLimit;
   // How often to double-check that everyone we send room messages to is still on the guest list.
   membershipSweepMs?: number;
+  // Test hooks for the login/register limiter. Two apps given the SAME namespace share one count
+  // (that is how a test plays "two servers"); a bad URL simulates Redis being down.
+  rateLimitNamespace?: string;
+  rateLimitRedisUrl?: string;
 };
 
 // In tests we fire many requests from one address, so the default is effectively "off".
@@ -40,7 +46,25 @@ export function buildApp(options: AppOptions = {}) {
 
   // global: false = limit NOTHING by default; routes opt in with their own settings.
   // Must be registered BEFORE the routes that use it.
-  app.register(rateLimit, { global: false });
+  // The attempt counters live in REDIS, not in this server's memory. With in-memory counters,
+  // N servers behind a load balancer would each allow the full limit (N times too many guesses).
+  // Each test app gets its own private namespace, so counts left over from an earlier run (they
+  // last a minute) can't leak into the next one.
+  const limiterRedis = new Redis(options.rateLimitRedisUrl ?? env.REDIS_URL, { commandTimeout: 3000 });
+  limiterRedis.on("error", (err) => app.log.warn({ err }, "rate-limit redis error"));
+  app.addHook("onClose", async () => {
+    await Promise.allSettled([limiterRedis.quit()]);
+    limiterRedis.disconnect();
+  });
+  app.register(rateLimit, {
+    global: false,
+    redis: limiterRedis,
+    nameSpace: options.rateLimitNamespace ?? (env.NODE_ENV === "test" ? `test:rl:${randomUUID()}:` : "rl:"),
+    // If Redis is unreachable, let the request through (the plugin lets it pass and we log the
+    // error above) instead of making EVERY login fail. A rate limit is a second line of defence;
+    // passwords are still bcrypt-checked. (Chat itself needs Redis anyway, so this is a short window.)
+    skipOnError: true,
+  });
 
   // maxPayload: refuse any single message bigger than 16 KB.
   app.register(fastifyWebsocket, { options: { maxPayload: 16 * 1024 } });
