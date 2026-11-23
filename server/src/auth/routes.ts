@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { env } from "../config.js";
 import { roomMembers, users } from "../db/schema.js";
 import { ensureGeneralRoom } from "../chat/general.js";
-import { loginSchema, registerSchema } from "./schemas.js";
+import { loginSchema, registerSchema, updateProfileSchema } from "./schemas.js";
 import { clearAuthCookie, setAuthCookie } from "./cookies.js";
 import { requireAuth } from "./guard.js";
 import { isUniqueViolation, validationError } from "../http-errors.js";
@@ -39,7 +39,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
         const rows = await tx
           .insert(users)
           .values({ username, email, passwordHash })
-          .returning({ id: users.id, username: users.username, email: users.email });
+          .returning({ id: users.id, username: users.username, email: users.email, about: users.about });
         const created = rows[0];
         if (!created) throw new Error("Insert returned no row");
 
@@ -78,7 +78,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
     }
 
     setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
-    return { user: { id: user.id, username: user.username, email: user.email } };
+    return { user: { id: user.id, username: user.username, email: user.email, about: user.about } };
   });
 
   // ---------- WHO AM I? ----------
@@ -88,6 +88,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
         id: users.id,
         username: users.username,
         email: users.email,
+        about: users.about,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -97,6 +98,28 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
 
     if (!user) {
       // Valid wristband, but the person no longer exists (account deleted).
+      clearAuthCookie(reply);
+      return reply.status(401).send({ error: "Not authenticated" });
+    }
+    return { user };
+  });
+
+  // ---------- EDIT MY PROFILE ----------
+  // The id comes from the verified wristband, never from the request body, so you can only ever
+  // edit YOUR OWN row.
+  app.patch("/auth/me", { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = updateProfileSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send(validationError(parsed.error.issues));
+    }
+
+    const rows = await db
+      .update(users)
+      .set({ about: parsed.data.about })
+      .where(eq(users.id, request.user.sub))
+      .returning({ id: users.id, username: users.username, email: users.email, about: users.about });
+    const user = rows[0];
+    if (!user) {
       clearAuthCookie(reply);
       return reply.status(401).send({ error: "Not authenticated" });
     }

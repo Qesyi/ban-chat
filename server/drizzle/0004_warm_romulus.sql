@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "about" varchar(139) DEFAULT '' NOT NULL;

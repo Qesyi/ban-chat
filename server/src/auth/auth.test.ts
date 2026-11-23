@@ -171,3 +171,48 @@ describe("POST /auth/logout", () => {
     expect(cookie?.value).toBe("");
   });
 });
+
+describe("PATCH /auth/me (edit profile)", () => {
+  const patch = (token: string | undefined, payload: unknown) =>
+    app.inject({ method: "PATCH", url: "/auth/me", payload: payload as object, cookies: { token: token ?? "" } });
+
+  it("starts empty, saves a trimmed about line, and /auth/me shows it", async () => {
+    const reg = await register("about1");
+    expect(reg.json().user.about).toBe("");
+    const token = tokenFrom(reg);
+
+    const res = await patch(token, { about: "  Hello there  " });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user.about).toBe("Hello there");
+
+    const me = await app.inject({ method: "GET", url: "/auth/me", cookies: { token: token ?? "" } });
+    expect(me.json().user.about).toBe("Hello there");
+  });
+
+  it("can be cleared again", async () => {
+    const reg = await register("about2");
+    const token = tokenFrom(reg);
+    await patch(token, { about: "something" });
+    const res = await patch(token, { about: "" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user.about).toBe("");
+  });
+
+  it("rejects more than 139 characters and a missing field", async () => {
+    const reg = await register("about3");
+    const token = tokenFrom(reg);
+    expect((await patch(token, { about: "x".repeat(140) })).statusCode).toBe(400);
+    expect((await patch(token, {})).statusCode).toBe(400);
+    expect((await patch(token, { about: "x".repeat(139) })).statusCode).toBe(200);
+  });
+
+  it("requires login, and ignores attempts to change other fields", async () => {
+    expect((await patch(undefined, { about: "hi" })).statusCode).toBe(401);
+
+    const reg = await register("about4");
+    const res = await patch(tokenFrom(reg), { about: "ok", username: "hacker", email: "x@y.z" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user.username).toBe(username("about4"));
+    expect(res.json().user.email).toBe(email("about4"));
+  });
+});

@@ -29,5 +29,12 @@ export default function App() {
   if (session.status === "anonymous") {
     return <AuthScreen onAuthenticated={(user) => setSession({ status: "authenticated", user })} />;
   }
-  return <ChatScreen user={session.user} onLogout={goAnonymous} onSessionExpired={goAnonymous} />;
+  return (
+    <ChatScreen
+      user={session.user}
+      onUserUpdated={(user) => setSession({ status: "authenticated", user })}
+      onLogout={goAnonymous}
+      onSessionExpired={goAnonymous}
+    />
+  );
 }

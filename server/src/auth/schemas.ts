@@ -28,5 +28,10 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
+// Editing your own profile. (Username stays fixed: it is also your handle for "add by username".)
+export const updateProfileSchema = z.object({
+  about: z.string().trim().max(139, "About must be at most 139 characters"),
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;

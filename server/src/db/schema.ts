@@ -21,6 +21,9 @@ export const users = pgTable("users", {
   email: varchar("email", { length: 255 }).notNull().unique(),
   // bcrypt hash, NEVER the real password
   passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  // The short "about" line on someone's profile (like WhatsApp's "Hey there! I am using...").
+  // Empty string = nothing written yet. 139 characters is WhatsApp's limit too.
+  about: varchar("about", { length: 139 }).notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

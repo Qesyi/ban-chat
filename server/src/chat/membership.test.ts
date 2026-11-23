@@ -153,3 +153,30 @@ describe("DELETE /rooms/:id/members/:userId", () => {
     expect((await get(owner, `/rooms/${dmId}/members`)).statusCode).toBe(404);
   });
 });
+
+describe("profile about line is visible to the people you chat with", () => {
+  it("shows a member's about in the members list and a DM partner's about in /rooms", async () => {
+    const owner = await register("aboutowner");
+    const guest = await register("aboutguest");
+    const roomId = await makeGroup(owner, "about", [guest]);
+
+    const set = await app.inject({
+      method: "PATCH",
+      url: "/auth/me",
+      payload: { about: "busy" },
+      cookies: { token: guest.token },
+    });
+    expect(set.statusCode).toBe(200);
+
+    const members = (await get(owner, `/rooms/${roomId}/members`)).json().members as {
+      username: string;
+      about: string;
+    }[];
+    expect(members.find((m) => m.username === guest.username)?.about).toBe("busy");
+    expect(members.find((m) => m.username === owner.username)?.about).toBe("");
+
+    expect((await post(owner, "/dms", { username: guest.username })).statusCode).toBe(201);
+    const list = (await get(owner, "/rooms")).json().rooms as { type: string; otherAbout: string | null }[];
+    expect(list.find((r) => r.type === "direct")?.otherAbout).toBe("busy");
+  });
+});

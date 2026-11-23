@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
+import Avatar from "./Avatar.tsx";
 
 export default function MembersPanel({
   room,
@@ -76,10 +77,16 @@ export default function MembersPanel({
       <ul className="space-y-1">
         {members?.map((m) => (
           <li key={m.id} className="flex items-center justify-between gap-2">
-            <span className="truncate text-zinc-900 dark:text-zinc-100">
-              @{m.username}
-              {m.isCreator && <span className="ml-2 text-xs text-zinc-500">creator</span>}
-              {m.id === user.id && <span className="ml-2 text-xs text-zinc-500">you</span>}
+            <span className="flex min-w-0 items-center gap-2">
+              <Avatar name={m.username} size="sm" />
+              <span className="min-w-0">
+                <span className="block truncate text-zinc-900 dark:text-zinc-100">
+                  @{m.username}
+                  {m.isCreator && <span className="ml-2 text-xs text-zinc-500">creator</span>}
+                  {m.id === user.id && <span className="ml-2 text-xs text-zinc-500">you</span>}
+                </span>
+                {m.about && <span className="block truncate text-xs text-zinc-500">{m.about}</span>}
+              </span>
             </span>
             {room.isCreator && m.id !== user.id && (
               <button

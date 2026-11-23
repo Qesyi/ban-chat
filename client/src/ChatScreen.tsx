@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, roomLabel, type Room, type User } from "./api.ts";
+import Avatar from "./Avatar.tsx";
 import ChatRoom from "./ChatRoom.tsx";
+import ProfilePanel from "./ProfilePanel.tsx";
 import Sidebar from "./Sidebar.tsx";
 import { useChat } from "./useChat.ts";
 
@@ -8,16 +10,19 @@ type LoadState = { status: "loading" } | { status: "error"; message: string } | 
 
 export default function ChatScreen({
   user,
+  onUserUpdated,
   onLogout,
   onSessionExpired,
 }: {
   user: User;
+  onUserUpdated: (user: User) => void;
   onLogout: () => void;
   onSessionExpired: () => void;
 }) {
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [showProfile, setShowProfile] = useState(false);
 
   const refreshRooms = useCallback(async () => {
     const list = await api.rooms();
@@ -99,6 +104,11 @@ export default function ChatScreen({
     openRoom(room.id);
   };
 
+  const saveAbout = async (about: string) => {
+    const updated = await guard(() => api.updateAbout(about));
+    onUserUpdated(updated);
+  };
+
   const logout = async () => {
     await api.logout().catch(() => undefined);
     onLogout();
@@ -111,12 +121,21 @@ export default function ChatScreen({
       <header className="flex items-center justify-between bg-violet-600 px-4 py-3 text-white">
         <h1 className="text-lg font-semibold">Chat</h1>
         <div className="flex items-center gap-3 text-sm">
-          <span>@{user.username}</span>
+          <button
+            onClick={() => setShowProfile((v) => !v)}
+            aria-expanded={showProfile}
+            className="flex items-center gap-2 rounded-full bg-white/10 py-0.5 pl-0.5 pr-3 hover:bg-white/20"
+          >
+            <Avatar name={user.username} size="sm" />
+            <span>@{user.username}</span>
+          </button>
           <button onClick={logout} className="rounded-full bg-white/20 px-3 py-1 hover:bg-white/30">
             Log out
           </button>
         </div>
       </header>
+
+      {showProfile && <ProfilePanel user={user} onSave={saveAbout} onClose={() => setShowProfile(false)} />}
 
       {load.status === "loading" && <p className="p-4 text-zinc-500">Loading…</p>}
       {load.status === "error" && <p className="p-4 text-red-600">{load.message}</p>}

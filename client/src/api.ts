@@ -1,16 +1,18 @@
-export type User = { id: string; username: string; email: string };
+export type User = { id: string; username: string; email: string; about: string };
 export type Room = {
   id: string;
   type: "group" | "direct";
   name: string | null;
   // DMs have no name: this is the person on the other side.
   otherUsername: string | null;
+  // DMs: the other person's "about" line.
+  otherAbout: string | null;
   isCreator: boolean;
   // The system room (#general): nobody can leave it.
   isSystem: boolean;
 };
 
-export type Member = { id: string; username: string; isCreator: boolean };
+export type Member = { id: string; username: string; about: string; isCreator: boolean };
 
 // What to call a room on screen.
 export function roomLabel(room: Room): string {
@@ -31,14 +33,14 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: { method?: "GET" | "POST" | "DELETE"; body?: unknown } = {}): Promise<T> {
+async function request<T>(path: string, options: { method?: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown } = {}): Promise<T> {
   const method = options.method ?? "GET";
   const res = await fetch(path, {
     method,
     credentials: "same-origin", // send our login cookie
-    // POSTs ALWAYS carry a JSON body, even "{}": the server rejects a JSON POST with no body.
-    headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
-    body: method === "POST" ? JSON.stringify(options.body ?? {}) : undefined,
+    // POSTs and PATCHes ALWAYS carry a JSON body, even "{}": the server rejects a JSON request with no body.
+    headers: method === "POST" || method === "PATCH" ? { "Content-Type": "application/json" } : undefined,
+    body: method === "POST" || method === "PATCH" ? JSON.stringify(options.body ?? {}) : undefined,
   });
 
   if (res.status === 204) return undefined as T;
@@ -65,6 +67,8 @@ export const api = {
     request<{ user: User }>("/auth/register", { method: "POST", body: { username, email, password } }).then(
       (r) => r.user,
     ),
+  updateAbout: (about: string) =>
+    request<{ user: User }>("/auth/me", { method: "PATCH", body: { about } }).then((r) => r.user),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   rooms: () => request<{ rooms: Room[] }>("/rooms").then((r) => r.rooms),
   createRoom: (name: string) =>

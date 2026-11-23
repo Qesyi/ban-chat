@@ -75,7 +75,12 @@ export default function ChatRoom({
           <button onClick={onBack} aria-label="Back to chats" className="text-violet-600 md:hidden">
             ←
           </button>
-          <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
+          <div className="min-w-0">
+            <span className="block truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
+            {room.type === "direct" && room.otherAbout && (
+              <span className="block truncate text-xs text-zinc-500">{room.otherAbout}</span>
+            )}
+          </div>
         </div>
         <div className="flex items-center gap-3">
           {addedNote && <span className="text-xs text-emerald-600">{addedNote}</span>}

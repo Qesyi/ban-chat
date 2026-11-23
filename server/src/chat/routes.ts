@@ -66,6 +66,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         type: rooms.type,
         name: rooms.name,
         otherUsername: otherUser.username,
+        otherAbout: otherUser.about,
         isSystem: rooms.isSystem,
         // Lets the screen show "Add person" only to the one who may use it. (The server still
         // checks on every request; this is just so we don't show a button that always fails.)
@@ -226,7 +227,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
     if (!room || room.type !== "group") return reply.status(404).send({ error: "Room not found" });
 
     const rows = await db
-      .select({ id: users.id, username: users.username })
+      .select({ id: users.id, username: users.username, about: users.about })
       .from(roomMembers)
       .innerJoin(users, eq(users.id, roomMembers.userId))
       .where(eq(roomMembers.roomId, params.data.id))
