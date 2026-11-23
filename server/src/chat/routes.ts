@@ -5,6 +5,7 @@ import { db } from "../db/client.js";
 import { messages, roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { roomTopic, userTopic, type RoomBus } from "./bus.js";
+import type { Presence } from "./presence.js";
 import { validationError } from "../http-errors.js";
 import { GENERAL_ROOM_NAME } from "./general.js";
 import {
@@ -22,7 +23,7 @@ import {
 // What you are inside ONE group. The owner holds the master key, admins are helpers.
 type Role = "owner" | "admin" | "member";
 
-export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
+export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }> = async (app, opts) => {
   // Drop a note into each person's personal mailbox. BEST EFFORT: the database already holds the
   // truth, so if Redis hiccups the change simply shows up on their next reload or reconnect.
   // It must never turn a successful request into an error.
@@ -92,6 +93,10 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
         description: rooms.description,
         otherUsername: otherUser.username,
         otherAbout: otherUser.about,
+        otherUserId: otherUser.id,
+        // Raw presence facts: used below to build otherOnline / otherLastSeen, then removed.
+        otherShowPresence: otherUser.showPresence,
+        otherLastSeenAt: otherUser.lastSeenAt,
         // DMs only (null for groups): how far the OTHER person has received / read. These drive
         // the sender's ticks.
         otherDeliveredUpTo: other.lastDeliveredId,
@@ -121,7 +126,36 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts
       // Chats I deleted from my list stay out of it until a new message brings them back.
       .where(and(eq(roomMembers.userId, me), eq(roomMembers.hidden, false)))
       .orderBy(rooms.createdAt);
-    return { rooms: rows };
+
+    // Online / last seen (DMs only). Shown only if BOTH of us allow it (if I hide mine, I don't see
+    // theirs either, like WhatsApp). Presence is a nicety: if Redis fails the list still loads,
+    // just without it (null = "unknown, show nothing").
+    const mine = await db.select({ showPresence: users.showPresence }).from(users).where(eq(users.id, me)).limit(1);
+    const iShow = mine[0]?.showPresence ?? true;
+    let online = new Set<string>();
+    let presenceKnown = iShow;
+    if (iShow) {
+      try {
+        online = await opts.presence.onlineAmong(
+          rows.flatMap((r) => (r.type === "direct" && r.otherShowPresence && r.otherUserId ? [r.otherUserId] : [])),
+        );
+      } catch (err) {
+        request.log.warn({ err }, "failed to read presence");
+        presenceKnown = false;
+      }
+    }
+
+    return {
+      rooms: rows.map(({ otherShowPresence, otherLastSeenAt, ...room }) => {
+        const visible = presenceKnown && room.type === "direct" && otherShowPresence === true && room.otherUserId;
+        const isOnline = visible && online.has(room.otherUserId ?? "");
+        return {
+          ...room,
+          otherOnline: visible ? isOnline : null,
+          otherLastSeen: visible && !isOnline ? (otherLastSeenAt?.toISOString() ?? null) : null,
+        };
+      }),
+    };
   });
 
   // ---------- CREATE A GROUP ----------

@@ -1,6 +1,6 @@
 import type { ChatMessage } from "./types.ts";
 
-export type User = { id: string; username: string; email: string; about: string };
+export type User = { id: string; username: string; email: string; about: string; showPresence: boolean };
 export type Room = {
   id: string;
   type: "group" | "direct";
@@ -9,6 +9,11 @@ export type Room = {
   otherUsername: string | null;
   // DMs: the other person's "about" line.
   otherAbout: string | null;
+  // DMs: the other person's id, and whether they are online / when they were last seen. Both are
+  // null when presence is hidden (by them or by me) or unknown: show nothing then.
+  otherUserId: string | null;
+  otherOnline: boolean | null;
+  otherLastSeen: string | null; // ISO date
   // The optional blurb under a group's name.
   description: string | null;
   // Owner = holds the master key. canManage = owner OR admin (may add/remove people, edit the group).
@@ -82,6 +87,9 @@ export const api = {
     ),
   updateAbout: (about: string) =>
     request<{ user: User }>("/auth/me", { method: "PATCH", body: { about } }).then((r) => r.user),
+  // Privacy switch: false = nobody sees my online / last seen, and I don't see theirs.
+  setShowPresence: (showPresence: boolean) =>
+    request<{ user: User }>("/auth/me", { method: "PATCH", body: { showPresence } }).then((r) => r.user),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   rooms: () => request<{ rooms: Room[] }>("/rooms").then((r) => r.rooms),
   createRoom: (name: string) =>

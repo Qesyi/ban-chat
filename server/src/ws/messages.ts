@@ -13,6 +13,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     // Optional: "this is a reply to message N"
     replyTo: z.number().int().positive().optional(),
   }),
+  // "I'm typing in this room" (never stored; the client repeats it every few seconds while typing)
+  z.object({ type: z.literal("typing"), roomId: z.uuid() }),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;

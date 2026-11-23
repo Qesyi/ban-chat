@@ -7,6 +7,14 @@ export type ConnectionStatus = "connecting" | "open" | "reconnecting";
 // How far the OTHER person in a DM has received / read (message ids). Read implies received.
 export type Receipt = { delivered: number; read: number };
 
+// Is this person online right now? If not, when were they last seen (null = unknown / hidden).
+export type Presence = { online: boolean; lastSeen: string | null };
+
+// How long "X is typing…" stays up after the last sign of typing (the sender repeats every ~3 s).
+const TYPING_SHOWN_MS = 5000;
+// We send at most one "typing" note per room in this time.
+const TYPING_SEND_GAP_MS = 3000;
+
 type ServerMessage =
   | { type: "welcome" }
   | { type: "joined"; roomId: string; history: ChatMessage[] }
@@ -16,6 +24,8 @@ type ServerMessage =
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
   | { type: "room_updated"; roomId: string } // a room's name, description or admins changed
   | { type: "receipt"; roomId: string; userId: string; deliveredUpTo: number; readUpTo: number }
+  | { type: "typing"; roomId: string; userId: string; username: string } // someone is typing (throwaway)
+  | { type: "presence"; userId: string; online: boolean; lastSeen: string | null } // a DM partner came/went
   | { type: "room_read"; roomId: string } // I read this room (maybe on another tab or device)
   | { type: "room_hidden"; roomId: string } // I deleted this chat from my list (maybe in another tab)
   | { type: "error"; code: string; message: string };
@@ -61,11 +71,18 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
+  // Who is typing, per room: user id -> username. Never stored anywhere; it expires by itself.
+  const [typing, setTyping] = useState<Record<string, Record<string, string>>>({});
+  // Online / last seen per person (user id), for the people I have a DM with.
+  const [presence, setPresence] = useState<Record<string, Presence>>({});
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [notice, setNotice] = useState<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // One expiry timer per (room, person) typing note, and when I last sent my own typing note.
+  const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const lastTypingSent = useRef<Record<string, number>>({});
   // Rooms we've already asked THIS connection to join (cleared on every new connection).
   const joinedRef = useRef(new Set<string>());
   // Is this tab on screen right now? Messages only count as READ while it is.
@@ -108,6 +125,38 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     noticeTimer.current = setTimeout(() => setNotice(null), 4000);
   }, []);
 
+  // Show or clear "X is typing" for one person in one room. Showing starts (or restarts) a timer that
+  // clears it, so a lost "stopped typing" can never leave it stuck on screen.
+  const setTyper = useCallback((roomId: string, typerId: string, username: string | null) => {
+    const timerKey = `${roomId}:${typerId}`;
+    clearTimeout(typingTimers.current.get(timerKey));
+    typingTimers.current.delete(timerKey);
+    setTyping((prev) => {
+      const room = { ...(prev[roomId] ?? {}) };
+      if (username === null) {
+        if (!(typerId in room)) return prev;
+        delete room[typerId];
+      } else {
+        room[typerId] = username;
+      }
+      return { ...prev, [roomId]: room };
+    });
+    if (username !== null) {
+      typingTimers.current.set(
+        timerKey,
+        setTimeout(() => {
+          typingTimers.current.delete(timerKey);
+          setTyping((prev) => {
+            const room = { ...(prev[roomId] ?? {}) };
+            if (!(typerId in room)) return prev;
+            delete room[typerId];
+            return { ...prev, [roomId]: room };
+          });
+        }, TYPING_SHOWN_MS),
+      );
+    }
+  }, []);
+
   // Ask to join every room we haven't joined yet on this connection.
   const joinPending = useCallback(() => {
     const ws = socketRef.current;
@@ -147,6 +196,16 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
         if (active && visibleRef.current) delete next[active];
         return next;
       });
+      // Online / last seen for my DM partners (null from the server = hidden or unknown).
+      setPresence((prev) => {
+        const next = { ...prev };
+        for (const r of list) {
+          if (r.type !== "direct" || !r.otherUserId) continue;
+          if (r.otherOnline === null) delete next[r.otherUserId];
+          else next[r.otherUserId] = { online: r.otherOnline, lastSeen: r.otherLastSeen };
+        }
+        return next;
+      });
       for (const r of list) {
         if (typeof r.otherDeliveredUpTo === "number" && typeof r.otherReadUpTo === "number") {
           mergeReceipt(r.id, r.otherDeliveredUpTo, r.otherReadUpTo);
@@ -176,6 +235,12 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       delete next[roomId];
       return next;
     });
+    setTyping((prev) => {
+      if (!(roomId in prev)) return prev;
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -188,6 +253,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   }, [roomKey, joinPending]);
 
   useEffect(() => {
+    const typingTimersMap = typingTimers.current; // same Map for the whole life of the hook
     let stopped = false; // true once we deliberately leave (unmount or login expired)
     let attempt = 0;
     let hasOpenedBefore = false;
@@ -224,6 +290,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
             break;
           case "message": {
             const m = msg.message;
+            setTyper(m.roomId, m.userId, null); // they sent it: they're no longer "typing"
             setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
             // Someone else spoke in a room we're not looking at (or this tab is hidden): add a badge.
             if ((m.roomId !== activeRef.current || !visibleRef.current) && m.userId !== userIdRef.current) {
@@ -231,6 +298,13 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
             }
             break;
           }
+          case "typing":
+            // My own typing comes back to me too (the room hears everything): ignore it.
+            if (msg.userId !== userIdRef.current) setTyper(msg.roomId, msg.userId, msg.username);
+            break;
+          case "presence":
+            setPresence((prev) => ({ ...prev, [msg.userId]: { online: msg.online, lastSeen: msg.lastSeen } }));
+            break;
           case "receipt":
             // My own reports come back to me too (the room hears everything): only the OTHER person's matter.
             if (msg.userId !== userIdRef.current) mergeReceipt(msg.roomId, msg.deliveredUpTo, msg.readUpTo);
@@ -265,6 +339,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
 
       ws.onclose = () => {
         if (stopped) return;
+        setTyping({}); // we can't hear anyone now: don't leave stale "typing" lines up
         setStatus("reconnecting");
         retryTimer = setTimeout(connect, retryDelay(attempt++));
 
@@ -288,10 +363,12 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       stopped = true;
       clearTimeout(retryTimer);
       clearTimeout(noticeTimer.current);
+      for (const timer of typingTimersMap.values()) clearTimeout(timer);
+      typingTimersMap.clear();
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt]);
+  }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt, setTyper]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
   const send = useCallback((roomId: string, content: string, replyTo?: number): boolean => {
@@ -299,6 +376,16 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: "send", roomId, content, ...(replyTo !== undefined ? { replyTo } : {}) }));
     return true;
+  }, []);
+
+  // "I'm typing in this room": tell the others, at most once every few seconds. Best effort.
+  const sendTyping = useCallback((roomId: string) => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (now - (lastTypingSent.current[roomId] ?? 0) < TYPING_SEND_GAP_MS) return;
+    lastTypingSent.current[roomId] = now;
+    ws.send(JSON.stringify({ type: "typing", roomId }));
   }, []);
 
   // "I've looked at this room": clear its badge.
@@ -344,5 +431,19 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     return () => clearTimeout(timer);
   }, [messagesByRoom, dmRoomIds, userId]);
 
-  return { messagesByRoom, unread, receipts, status, notice, send, markRead, forgetRoom, applyMessage, seedFromRooms };
+  return {
+    messagesByRoom,
+    unread,
+    receipts,
+    typing,
+    presence,
+    status,
+    notice,
+    send,
+    sendTyping,
+    markRead,
+    forgetRoom,
+    applyMessage,
+    seedFromRooms,
+  };
 }

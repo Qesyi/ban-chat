@@ -2,12 +2,31 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
-import type { ConnectionStatus, Receipt } from "./useChat.ts";
+import type { ConnectionStatus, Presence, Receipt } from "./useChat.ts";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
+
+// "last seen today at 14:32" / "last seen yesterday at 09:05" / "last seen 3 Nov at 18:20"
+function lastSeenText(iso: string): string {
+  const seen = new Date(iso);
+  const time = seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (seen >= startOfToday) return `last seen today at ${time}`;
+  if (seen.getTime() >= startOfToday.getTime() - dayMs) return `last seen yesterday at ${time}`;
+  return `last seen ${seen.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
+}
+
+// "Sam is typing…" / "Sam and Ana are typing…" / "3 people are typing…"
+function typingText(names: string[]): string {
+  if (names.length === 1) return `@${names[0]} is typing…`;
+  if (names.length === 2) return `@${names[0]} and @${names[1]} are typing…`;
+  return `${names.length} people are typing…`;
+}
 
 export default function ChatRoom({
   room,
@@ -15,6 +34,9 @@ export default function ChatRoom({
   user,
   messages,
   receipt,
+  typingNames,
+  presence,
+  onTyping,
   status,
   notice,
   onSend,
@@ -37,6 +59,9 @@ export default function ChatRoom({
   user: User;
   messages: ChatMessage[];
   receipt: Receipt | undefined; // DMs: how far the other person has received / read
+  typingNames: string[]; // who else is typing in this room right now
+  presence: Presence | undefined; // DMs: the other person's online / last seen (undefined = show nothing)
+  onTyping: () => void; // "I'm typing": the screen sends it at most every few seconds
   status: ConnectionStatus;
   notice: string | null;
   onSend: (content: string, replyTo?: number) => boolean;
@@ -91,6 +116,7 @@ export default function ChatRoom({
 
   const onDraftChange = (value: string) => {
     setDraft(value);
+    if (value.trim()) onTyping();
     // Load the member list once, the first time someone starts an @-mention.
     if (memberNames === null && room.type === "group" && /(?:^|\s)@[a-z0-9_]*$/i.test(value)) {
       loadMembers()
@@ -161,10 +187,26 @@ export default function ChatRoom({
           </button>
           <div className="min-w-0">
             <span className="block truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
+            {/* Typing wins over everything; in a DM, online / last seen comes next. */}
+            {typingNames.length > 0 ? (
+              <span role="status" className="block truncate text-xs italic text-emerald-600">
+                {typingText(typingNames)}
+              </span>
+            ) : (
+              room.type === "direct" &&
+              presence &&
+              (presence.online ? (
+                <span className="block truncate text-xs text-emerald-600">online</span>
+              ) : (
+                presence.lastSeen && (
+                  <span className="block truncate text-xs text-zinc-500">{lastSeenText(presence.lastSeen)}</span>
+                )
+              ))
+            )}
             {room.type === "direct" && room.otherAbout && (
               <span className="block truncate text-xs text-zinc-500">{room.otherAbout}</span>
             )}
-            {room.type === "group" && room.description && (
+            {room.type === "group" && room.description && typingNames.length === 0 && (
               <span className="block truncate text-xs text-zinc-500">{room.description}</span>
             )}
           </div>

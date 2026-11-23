@@ -8,10 +8,11 @@ import { ensureGeneralRoom } from "../chat/general.js";
 import { loginSchema, registerSchema, updateProfileSchema } from "./schemas.js";
 import { clearAuthCookie, setAuthCookie } from "./cookies.js";
 import { requireAuth } from "./guard.js";
+import type { Presence } from "../chat/presence.js";
 import { isUniqueViolation, validationError } from "../http-errors.js";
 
 // Settings handed to us by app.ts (so tests can change the limit).
-type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string } };
+type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string }; presence: Presence };
 
 // Higher = slower for attackers (and for us). Tests use the minimum (4), because hashing
 // at 12 makes the test suite crawl, and CPU-heavy tests time out when the PC is busy.
@@ -39,7 +40,13 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
         const rows = await tx
           .insert(users)
           .values({ username, email, passwordHash })
-          .returning({ id: users.id, username: users.username, email: users.email, about: users.about });
+          .returning({
+            id: users.id,
+            username: users.username,
+            email: users.email,
+            about: users.about,
+            showPresence: users.showPresence,
+          });
         const created = rows[0];
         if (!created) throw new Error("Insert returned no row");
 
@@ -78,7 +85,15 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
     }
 
     setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
-    return { user: { id: user.id, username: user.username, email: user.email, about: user.about } };
+    return {
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        about: user.about,
+        showPresence: user.showPresence,
+      },
+    };
   });
 
   // ---------- WHO AM I? ----------
@@ -89,6 +104,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
         username: users.username,
         email: users.email,
         about: users.about,
+        showPresence: users.showPresence,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -113,16 +129,29 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
       return reply.status(400).send(validationError(parsed.error.issues));
     }
 
+    // Only change what was sent.
+    const changes: { about?: string; showPresence?: boolean } = {};
+    if (parsed.data.about !== undefined) changes.about = parsed.data.about;
+    if (parsed.data.showPresence !== undefined) changes.showPresence = parsed.data.showPresence;
+
     const rows = await db
       .update(users)
-      .set({ about: parsed.data.about })
+      .set(changes)
       .where(eq(users.id, request.user.sub))
-      .returning({ id: users.id, username: users.username, email: users.email, about: users.about });
+      .returning({
+        id: users.id,
+        username: users.username,
+        email: users.email,
+        about: users.about,
+        showPresence: users.showPresence,
+      });
     const user = rows[0];
     if (!user) {
       clearAuthCookie(reply);
       return reply.status(401).send({ error: "Not authenticated" });
     }
+    // Flipping the privacy switch changes what my DM partners should see right now.
+    if (parsed.data.showPresence !== undefined) await opts.presence.announce(user.id);
     return { user };
   });
 

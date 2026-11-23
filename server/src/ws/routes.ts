@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import type { RawData } from "ws";
 import { eq } from "drizzle-orm";
@@ -7,14 +8,19 @@ import { env } from "../config.js";
 import { requireAuth } from "../auth/guard.js";
 import { roomTopic, userTopic, type RoomBus } from "../chat/bus.js";
 import type { Registry } from "../chat/registry.js";
+import { PRESENCE_RENEW_MS, type Presence } from "../chat/presence.js";
 import { isMember, recentMessages, replyTargetExists, saveMessage, unhideRoom } from "../chat/service.js";
 import { clientMessageSchema } from "./messages.js";
 import { TokenBucket, type MessageLimit } from "./token-bucket.js";
 
-type WsRoutesOptions = { messageLimit: MessageLimit; registry: Registry; bus: RoomBus };
+type WsRoutesOptions = { messageLimit: MessageLimit; registry: Registry; bus: RoomBus; presence: Presence };
 
 // How long a polite "goodbye" may take before we hang up on an abusive client.
 const CLOSE_GRACE_MS = 1000;
+
+// At most one "typing" note per room per connection in this time. The browser already waits
+// longer; this is the server's own guard so a hacked client can't make every keystroke a broadcast.
+const TYPING_MIN_GAP_MS = 2000;
 
 // Browsers ALWAYS say which website opened the connection. Tools like tests or curl
 // don't, so a missing Origin is allowed; a WRONG Origin never is.
@@ -45,6 +51,9 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
         .where(eq(users.id, userId))
         .limit(1)
         .then((rows) => rows[0]);
+
+      // Typing notes: when did this connection last send one, per room?
+      const lastTyping = new Map<string, number>();
 
       const handle = async (data: RawData, isBinary: boolean) => {
         if (isBinary) return sendError("bad_message", "Binary messages are not supported");
@@ -83,6 +92,26 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             // de-duplicate by id. The other order could MISS a message, which is worse.
             await opts.registry.join(msg.roomId, socket);
             send({ type: "joined", roomId: msg.roomId, history: await recentMessages(msg.roomId, user.id) });
+            return;
+          }
+
+          case "typing": {
+            // Typing is a throwaway hint: it never errors, never saves, and is silently dropped
+            // when anything is off (too frequent, not a member).
+            const now = Date.now();
+            if (now - (lastTyping.get(msg.roomId) ?? 0) < TYPING_MIN_GAP_MS) return;
+            lastTyping.set(msg.roomId, now);
+            if (!(await isMember(msg.roomId, user.id))) return;
+            try {
+              await opts.bus.publish(roomTopic(msg.roomId), {
+                type: "typing",
+                roomId: msg.roomId,
+                userId: user.id,
+                username: user.username,
+              });
+            } catch (err) {
+              request.log.warn({ err }, "failed to publish typing");
+            }
             return;
           }
 
@@ -147,7 +176,23 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
 
       // Attach listeners FIRST and synchronously, so no early message is missed.
       socket.on("error", (err) => request.log.warn({ err }, "websocket error"));
-      socket.on("close", () => opts.registry.leaveAll(socket));
+      // Presence: this connection's "name tag" (see chat/presence.ts).
+      const connId = randomUUID();
+      let presenceTimer: ReturnType<typeof setInterval> | undefined;
+      let hasTag = false; // did we hang a tag for this connection?
+      const goOffline = async () => {
+        hasTag = false;
+        clearInterval(presenceTimer);
+        if (await opts.presence.disconnect(userId, connId)) await opts.presence.wentOffline(userId);
+      };
+
+      socket.on("close", () => {
+        opts.registry.leaveAll(socket);
+        clearInterval(presenceTimer);
+        if (hasTag) {
+          goOffline().catch((err) => request.log.warn({ err }, "failed to clear presence"));
+        }
+      });
 
       // Handle this connection's messages ONE AT A TIME, in arrival order. Otherwise two
       // quick "send"s could finish their database writes in the wrong order.
@@ -191,6 +236,25 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
         // after "welcome" can be missed. (If Redis is down, the catch below closes the socket.)
         await opts.registry.listenUser(user.id, socket);
         send({ type: "welcome", user });
+
+        // Hang this connection's name tag. Presence is a nice-to-have: if Redis hiccups here the
+        // chat itself must keep working, so failures are logged, not fatal.
+        try {
+          const cameOnline = await opts.presence.connect(userId, connId);
+          hasTag = true;
+          presenceTimer = setInterval(() => {
+            opts.presence.renew(userId, connId).catch((err) => request.log.warn({ err }, "presence renew failed"));
+          }, PRESENCE_RENEW_MS);
+          presenceTimer.unref();
+          if (socket.readyState !== socket.OPEN) {
+            // The connection closed while we were hanging the tag: take it down again.
+            await goOffline();
+          } else if (cameOnline) {
+            await opts.presence.announce(userId);
+          }
+        } catch (err) {
+          request.log.warn({ err }, "failed to register presence");
+        }
       })().catch((err) => {
         request.log.error({ err }, "websocket welcome failed");
         socket.close(1011, "Server error");

@@ -54,8 +54,21 @@ export default function ChatScreen({
       refreshRooms().catch(() => undefined);
     },
   });
-  const { messagesByRoom, unread, receipts, status, notice, send, markRead, forgetRoom, applyMessage, seedFromRooms } =
-    chat;
+  const {
+    messagesByRoom,
+    unread,
+    receipts,
+    typing,
+    presence,
+    status,
+    notice,
+    send,
+    sendTyping,
+    markRead,
+    forgetRoom,
+    applyMessage,
+    seedFromRooms,
+  } = chat;
 
   useEffect(() => {
     seedRef.current = seedFromRooms;
@@ -123,6 +136,13 @@ export default function ChatScreen({
     onUserUpdated(updated);
   };
 
+  // The privacy switch. Re-reading the list makes the other people's status appear / disappear.
+  const savePresence = async (showPresence: boolean) => {
+    const updated = await guard(() => api.setShowPresence(showPresence));
+    onUserUpdated(updated);
+    await guard(refreshRooms);
+  };
+
   const logout = async () => {
     await api.logout().catch(() => undefined);
     onLogout();
@@ -143,13 +163,18 @@ export default function ChatScreen({
             <Avatar name={user.username} size="sm" />
             <span>@{user.username}</span>
           </button>
-          <button onClick={logout} className="rounded-full bg-white/20 px-3 py-1 hover:bg-white/30">
-            Log out
-          </button>
         </div>
       </header>
 
-      {showProfile && <ProfilePanel user={user} onSave={saveAbout} onClose={() => setShowProfile(false)} />}
+      {showProfile && (
+        <ProfilePanel
+          user={user}
+          onSave={saveAbout}
+          onSavePresence={savePresence}
+          onLogout={logout}
+          onClose={() => setShowProfile(false)}
+        />
+      )}
 
       {load.status === "loading" && <p className="p-4 text-zinc-500">Loading…</p>}
       {load.status === "error" && <p className="p-4 text-red-600">{load.message}</p>}
@@ -174,6 +199,12 @@ export default function ChatScreen({
               user={user}
               messages={messagesByRoom[activeRoom.id] ?? []}
               receipt={receipts[activeRoom.id]}
+              typingNames={Object.values(typing[activeRoom.id] ?? {})}
+              // If I hide my own status, I don't see anyone else's either.
+              presence={
+                user.showPresence && activeRoom.otherUserId ? presence[activeRoom.otherUserId] : undefined
+              }
+              onTyping={() => sendTyping(activeRoom.id)}
               status={status}
               notice={notice}
               onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}

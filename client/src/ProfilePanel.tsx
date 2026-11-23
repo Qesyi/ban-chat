@@ -8,16 +8,22 @@ const MAX_ABOUT = 139; // same limit as the server
 export default function ProfilePanel({
   user,
   onSave,
+  onSavePresence,
+  onLogout,
   onClose,
 }: {
   user: User;
   onSave: (about: string) => Promise<void>;
+  onSavePresence: (showPresence: boolean) => Promise<void>;
+  onLogout: () => void;
   onClose: () => void;
 }) {
   const [about, setAbout] = useState(user.about);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [presenceBusy, setPresenceBusy] = useState(false);
+  const [presenceError, setPresenceError] = useState<string | null>(null);
 
   const changed = about.trim() !== user.about;
 
@@ -34,6 +40,19 @@ export default function ProfilePanel({
       setError(errorText(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const togglePresence = async () => {
+    if (presenceBusy) return;
+    setPresenceBusy(true);
+    setPresenceError(null);
+    try {
+      await onSavePresence(!user.showPresence);
+    } catch (err) {
+      setPresenceError(errorText(err));
+    } finally {
+      setPresenceBusy(false);
     }
   };
 
@@ -87,6 +106,39 @@ export default function ProfilePanel({
           </p>
         )}
       </form>
+
+      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+        <label className="flex cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            checked={user.showPresence}
+            disabled={presenceBusy}
+            onChange={() => void togglePresence()}
+            className="mt-1 h-4 w-4 accent-violet-600"
+          />
+          <span>
+            <span className="block font-medium text-zinc-900 dark:text-zinc-100">Show when I'm online</span>
+            <span className="block text-xs text-zinc-500">
+              Shows your online status and "last seen" to people you chat with. If you turn it off, you can't see
+              theirs either.
+            </span>
+          </span>
+        </label>
+        {presenceError && (
+          <p role="alert" className="mt-1 text-xs text-red-600">
+            {presenceError}
+          </p>
+        )}
+      </div>
+
+      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+        <button
+          onClick={onLogout}
+          className="rounded-lg border border-red-300 px-3 py-1.5 font-medium text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950"
+        >
+          Log out
+        </button>
+      </div>
     </div>
   );
 }

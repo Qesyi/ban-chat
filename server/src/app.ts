@@ -12,6 +12,7 @@ import { roomRoutes } from "./chat/routes.js";
 import { messageRoutes } from "./chat/message-routes.js";
 import { RoomBus } from "./chat/bus.js";
 import { createRegistry } from "./chat/registry.js";
+import { createPresence } from "./chat/presence.js";
 import { registerMembershipSweep } from "./chat/sweep.js";
 import { registerHeartbeat } from "./ws/heartbeat.js";
 import { DEFAULT_MESSAGE_LIMIT, type MessageLimit } from "./ws/token-bucket.js";
@@ -77,12 +78,19 @@ export function buildApp(options: AppOptions = {}) {
     log: app.log,
   });
   const registry = createRegistry(bus);
+  // Who is online (name tags in Redis). Same test/real key separation as the bus.
+  const presence = createPresence({
+    redisUrl: env.REDIS_URL,
+    prefix: env.NODE_ENV === "test" ? "test:" : "",
+    bus,
+    log: app.log,
+  });
   registerMembershipSweep(app, registry, options.membershipSweepMs ?? 60_000);
   app.addHook("onReady", async () => {
     await bus.ping(); // fail fast if Redis is down
   });
   app.addHook("onClose", async () => {
-    await bus.close();
+    await Promise.allSettled([bus.close(), presence.close()]);
   });
 
   app.get("/health", async () => ({ status: "ok" }));
@@ -91,14 +99,16 @@ export function buildApp(options: AppOptions = {}) {
       max: options.authRateLimitMax ?? DEFAULT_AUTH_LIMIT,
       timeWindow: "1 minute",
     },
+    presence,
   });
 
-  app.register(roomRoutes, { bus });
+  app.register(roomRoutes, { bus, presence });
   app.register(messageRoutes, { bus });
   app.register(wsRoutes, {
     messageLimit: options.wsMessageLimit ?? DEFAULT_MESSAGE_LIMIT,
     registry,
     bus,
+    presence,
   });
 
   return app;

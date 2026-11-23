@@ -26,6 +26,11 @@ export const users = pgTable("users", {
   // The short "about" line on someone's profile (like WhatsApp's "Hey there! I am using...").
   // Empty string = nothing written yet. 139 characters is WhatsApp's limit too.
   about: varchar("about", { length: 139 }).notNull().default(""),
+  // Privacy switch (like WhatsApp's "last seen & online"): false = I show nobody when I'm online
+  // or when I was last seen, and I don't see theirs either.
+  showPresence: boolean("show_presence").notNull().default(true),
+  // When my last connection closed. Updated only on disconnect (not on every heartbeat).
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -29,9 +29,15 @@ export const loginSchema = z.object({
 });
 
 // Editing your own profile. (Username stays fixed: it is also your handle for "add by username".)
-export const updateProfileSchema = z.object({
-  about: z.string().trim().max(139, "About must be at most 139 characters"),
-});
+// Send what you want to change: "about", "showPresence", or both (but not neither).
+export const updateProfileSchema = z
+  .object({
+    about: z.string().trim().max(139, "About must be at most 139 characters").optional(),
+    showPresence: z.boolean().optional(),
+  })
+  .refine((v) => v.about !== undefined || v.showPresence !== undefined, {
+    message: "Nothing to update",
+  });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
