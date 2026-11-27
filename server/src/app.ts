@@ -11,6 +11,7 @@ import { wsRoutes } from "./ws/routes.js";
 import { roomRoutes } from "./chat/routes.js";
 import { messageRoutes } from "./chat/message-routes.js";
 import { searchRoutes } from "./chat/search-routes.js";
+import { usersRoutes } from "./chat/users-routes.js";
 import { RoomBus } from "./chat/bus.js";
 import { createRegistry } from "./chat/registry.js";
 import { createPresence } from "./chat/presence.js";
@@ -106,6 +107,7 @@ export function buildApp(options: AppOptions = {}) {
   app.register(roomRoutes, { bus, presence });
   app.register(messageRoutes, { bus });
   app.register(searchRoutes);
+  app.register(usersRoutes);
   app.register(wsRoutes, {
     messageLimit: options.wsMessageLimit ?? DEFAULT_MESSAGE_LIMIT,
     registry,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, roomLabel, type Room, type SearchResult, type User } from "./api.ts";
 import ChatRoom from "./ChatRoom.tsx";
+import NewChatSheet from "./NewChatSheet.tsx";
 import ProfilePanel from "./ProfilePanel.tsx";
 import Sheet from "./Sheet.tsx";
 import Sidebar, { type Preview } from "./Sidebar.tsx";
@@ -23,6 +24,7 @@ export default function ChatScreen({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  const [showNew, setShowNew] = useState(false);
   // A search result was clicked: scroll to this message once its room is open.
   const [pendingJump, setPendingJump] = useState<{ roomId: string; messageId: number } | null>(null);
   // useChat is created AFTER refreshRooms (it needs it), so refreshRooms reaches useChat's
@@ -34,12 +36,9 @@ export default function ChatScreen({
     const list = await api.rooms();
     setRooms(list);
     seedFrom(list);
-    // If the room on screen is gone (we left, or were removed), move to #general instead of
-    // showing a room we can no longer use. (null = "showing the list" on a phone: leave it.)
-    setActiveId((current) => {
-      if (current === null || list.some((r) => r.id === current)) return current;
-      return (list.find((r) => r.isSystem) ?? list[0])?.id ?? null;
-    });
+    // If the room on screen is gone (we deleted it, left, or were removed), go back to the chat
+    // list: nothing selected. (A phone shows the list; a wide screen shows "No chat selected".)
+    setActiveId((current) => (current === null || list.some((r) => r.id === current) ? current : null));
   }, []);
 
   const roomIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
@@ -138,8 +137,10 @@ export default function ChatScreen({
 
   const search = useCallback((q: string) => guard(() => api.search(q)), [guard]);
 
-  const createGroup = async (name: string) => {
-    const room = await guard(() => api.createRoom(name));
+  const people = useCallback((q: string) => guard(() => api.people(q)), [guard]);
+
+  const createGroup = async (name: string, memberIds: string[]) => {
+    const room = await guard(() => api.createRoom(name, memberIds));
     await guard(refreshRooms);
     openRoom(room.id);
   };
@@ -195,9 +196,15 @@ export default function ChatScreen({
     return out;
   }, [rooms, messagesByRoom, user.id]);
 
-  // Most recent conversation first, like every messaging app. Chats with no messages go last.
+  // #general is pinned at the top; below it the most recent conversation first, like every
+  // messaging app. Chats with no messages go last.
   const sortedRooms = useMemo(
-    () => [...rooms].sort((a, b) => (previews[b.id]?.at ?? "").localeCompare(previews[a.id]?.at ?? "")),
+    () =>
+      [...rooms].sort(
+        (a, b) =>
+          Number(b.isSystem) - Number(a.isSystem) ||
+          (previews[b.id]?.at ?? "").localeCompare(previews[a.id]?.at ?? ""),
+      ),
     [rooms, previews],
   );
 
@@ -216,8 +223,7 @@ export default function ChatScreen({
             activeId={activeId}
             unread={unread}
             onSelect={openRoom}
-            onCreateGroup={createGroup}
-            onOpenDm={openDm}
+            onNewChat={() => setShowNew(true)}
             onSearch={search}
             onOpenResult={openResult}
             onOpenProfile={() => setShowProfile(true)}
@@ -247,6 +253,7 @@ export default function ChatScreen({
               notice={notice}
               onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
+              onSearchPeople={people}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
               onEditMessage={async (messageId, content) => {
@@ -267,7 +274,7 @@ export default function ChatScreen({
               onDeleteChat={async () => {
                 await guard(() => api.hideRoom(activeRoom.id));
                 forgetRoom(activeRoom.id); // don't wait for the note
-                await guard(refreshRooms); // it is gone from the list: we land on #general
+                await guard(refreshRooms); // it is gone from the list: we go back to the chat list
               }}
               onEditRoom={async (changes) => {
                 await guard(() => api.updateRoom(activeRoom.id, changes));
@@ -280,7 +287,7 @@ export default function ChatScreen({
               }}
               onDeleteRoom={async () => {
                 await guard(() => api.deleteRoom(activeRoom.id));
-                await guard(refreshRooms); // the room is gone: we land on #general
+                await guard(refreshRooms); // the room is gone: we go back to the chat list
               }}
               onLeave={async () => {
                 await guard(() => api.removeMember(activeRoom.id, user.id));
@@ -292,9 +299,30 @@ export default function ChatScreen({
             <div className="hidden flex-1 flex-col items-center justify-center gap-1 bg-surface text-center md:flex">
               <p className="text-lg font-semibold text-ink">No chat selected</p>
               <p className="text-sm text-ink-2">Pick a conversation, or start a new one.</p>
+              <button
+                onClick={() => setShowNew(true)}
+                className="mt-3 rounded-full bg-accent px-5 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover"
+              >
+                New chat
+              </button>
             </div>
           )}
         </>
+      )}
+
+      {showNew && (
+        <NewChatSheet
+          search={people}
+          onOpenDm={async (username) => {
+            await openDm(username);
+            setShowNew(false);
+          }}
+          onCreateGroup={async (name, memberIds) => {
+            await createGroup(name, memberIds);
+            setShowNew(false);
+          }}
+          onClose={() => setShowNew(false)}
+        />
       )}
 
       {showProfile && (

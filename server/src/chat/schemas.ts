@@ -10,7 +10,16 @@ const roomName = z
 // Usernames are stored lowercase, so we look them up lowercase.
 const username = z.string().trim().toLowerCase().min(1, "Username is required").max(32);
 
-export const createRoomSchema = z.object({ name: roomName });
+// A group can be created together with its first members (picked from the people list).
+export const MAX_FIRST_MEMBERS = 50;
+export const createRoomSchema = z.object({
+  name: roomName,
+  memberIds: z.array(z.uuid()).max(MAX_FIRST_MEMBERS, `At most ${MAX_FIRST_MEMBERS} people at creation`).default([]),
+});
+// People search. Empty = "people I already chat with"; anything else searches everyone.
+export const peopleQuerySchema = z.object({
+  q: z.string().trim().toLowerCase().max(32, "Too long").default(""),
+});
 // Editing a group: send only what you want to change. An empty description clears it.
 export const updateRoomSchema = z
   .object({

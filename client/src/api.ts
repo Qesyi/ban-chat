@@ -52,6 +52,8 @@ export type SearchResult = {
 };
 
 export type MemberRole = "owner" | "admin" | "member";
+// Someone you can start a chat with (the "phonebook"): never includes the email.
+export type Person = { id: string; username: string; about: string };
 export type Member = { id: string; username: string; about: string; role: MemberRole; isOwner: boolean };
 
 // What to call a room on screen.
@@ -114,8 +116,11 @@ export const api = {
     request<{ user: User }>("/auth/me", { method: "PATCH", body: { showPresence } }).then((r) => r.user),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   rooms: () => request<{ rooms: Room[] }>("/rooms").then((r) => r.rooms),
-  createRoom: (name: string) =>
-    request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name } }).then((r) => r.room),
+  // Create a group together with its first members (their user ids).
+  createRoom: (name: string, memberIds: string[] = []) =>
+    request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name, memberIds } }).then((r) => r.room),
+  // q = "" -> people I already chat with; otherwise a search over everyone.
+  people: (q: string) => request<{ users: Person[] }>(`/users?q=${encodeURIComponent(q)}`).then((r) => r.users),
   openDm: (username: string) =>
     request<{ room: { id: string } }>("/dms", { method: "POST", body: { username } }).then((r) => r.room),
   // Messages older than `before` (a message id). `limit` defaults to 50 on the server.

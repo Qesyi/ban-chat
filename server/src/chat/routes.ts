@@ -211,8 +211,20 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
       );
     }
 
+    // The first members: no duplicates, never myself (I am added anyway as the owner).
+    const memberIds = [...new Set(parsed.data.memberIds)].filter((id) => id !== userId);
+    if (memberIds.length > 0) {
+      const found = await db.select({ id: users.id }).from(users).where(inArray(users.id, memberIds));
+      if (found.length !== memberIds.length) {
+        return reply.status(400).send(
+          validationError([{ path: ["memberIds"], message: "Someone on the list does not exist" }]),
+        );
+      }
+    }
+
     // Names are just labels, so duplicates are fine: no "name taken" error to handle.
-    // All or nothing: a room can never exist without its owner being on the guest list.
+    // All or nothing: a room can never exist without its owner being on the guest list, and a
+    // half-built group (some members missing) can never happen either.
     const room = await db.transaction(async (tx) => {
       const rows = await tx
         .insert(rooms)
@@ -220,10 +232,13 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
         .returning({ id: rooms.id, type: rooms.type, name: rooms.name });
       const created = rows[0];
       if (!created) throw new Error("Insert returned no row");
-      await tx.insert(roomMembers).values({ roomId: created.id, userId });
+      await tx
+        .insert(roomMembers)
+        .values([userId, ...memberIds].map((id) => ({ roomId: created.id, userId: id })));
       return created;
     });
-    await notifyRoomAdded(request.log, [userId], room.id); // your OTHER tabs learn of it too
+    // Everybody learns of the new room live (my OTHER tabs too).
+    await notifyRoomAdded(request.log, [userId, ...memberIds], room.id);
     return reply.status(201).send({ room });
   });
 

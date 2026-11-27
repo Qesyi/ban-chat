@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { roomLabel, type Room, type SearchResult, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
-import InlineForm from "./InlineForm.tsx";
 
 // What the sidebar shows under a chat's name. Worked out by the screen (it knows the live messages).
 export type Preview = { text: string; at: string; deleted: boolean };
@@ -46,8 +45,7 @@ export default function Sidebar({
   activeId,
   unread,
   onSelect,
-  onCreateGroup,
-  onOpenDm,
+  onNewChat,
   onSearch,
   onOpenResult,
   onOpenProfile,
@@ -59,15 +57,13 @@ export default function Sidebar({
   activeId: string | null;
   unread: Record<string, number>;
   onSelect: (roomId: string) => void;
-  onCreateGroup: (name: string) => Promise<void>;
-  onOpenDm: (username: string) => Promise<void>;
+  onNewChat: () => void;
   onSearch: (q: string) => Promise<SearchResult[]>;
   onOpenResult: (result: SearchResult) => void;
   onOpenProfile: () => void;
   className: string;
 }) {
   const [query, setQuery] = useState("");
-  const [showNew, setShowNew] = useState(false);
   // The answer remembers WHICH query it is for, so a slow old answer can never be shown for a newer query.
   const [answer, setAnswer] = useState<{ q: string; hits: SearchResult[]; failed: boolean } | null>(null);
   const q = query.trim();
@@ -102,11 +98,10 @@ export default function Sidebar({
           <h1 className="text-[28px] font-bold leading-9 tracking-tight text-ink">Chats</h1>
           <div className="flex items-center gap-1">
             <button
-              onClick={() => setShowNew((v) => !v)}
-              aria-expanded={showNew}
+              onClick={onNewChat}
               aria-label="New chat"
               title="New chat"
-              className={iconButton + (showNew ? " bg-fill" : "")}
+              className={iconButton}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 20h9" />
@@ -158,18 +153,6 @@ export default function Sidebar({
           )}
         </div>
 
-        {showNew && (
-          <div className="animate-fade mt-3 space-y-3 rounded-2xl bg-fill p-3">
-            <div>
-              <p className="mb-1.5 text-xs font-medium text-ink-2">New group</p>
-              <InlineForm placeholder="group-name" button="Create" onSubmit={onCreateGroup} />
-            </div>
-            <div>
-              <p className="mb-1.5 text-xs font-medium text-ink-2">Message someone</p>
-              <InlineForm placeholder="their username" button="Open" onSubmit={onOpenDm} />
-            </div>
-          </div>
-        )}
       </div>
 
       {query ? (
@@ -223,7 +206,22 @@ export default function Sidebar({
                   <Avatar name={label.replace(/^[#@]/, "")} size="row" />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-[15px] font-semibold text-ink">{label}</span>
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="truncate text-[15px] font-semibold text-ink">{label}</span>
+                        {room.isSystem && (
+                          <svg
+                            className="shrink-0 text-ink-3"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            role="img"
+                            aria-label="Pinned"
+                          >
+                            <path d="M16 3a1 1 0 0 1 .7 1.7L15 6.4v4.2l2.6 3.4a1 1 0 0 1-.8 1.6H13v5l-1 1-1-1v-5H7.2a1 1 0 0 1-.8-1.6L9 10.6V6.4L7.3 4.7A1 1 0 0 1 8 3Z" />
+                          </svg>
+                        )}
+                      </span>
                       {preview && (
                         <span className={"shrink-0 text-xs " + (count > 0 ? "font-medium text-accent" : "text-ink-3")}>
                           {shortTime(preview.at)}

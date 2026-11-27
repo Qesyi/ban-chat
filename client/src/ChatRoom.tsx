@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { errorText, type Member, type Room, type User } from "./api.ts";
+import { errorText, type Member, type Person, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus, Presence, Receipt } from "./useChat.ts";
 import Avatar from "./Avatar.tsx";
-import InlineForm from "./InlineForm.tsx";
+import PeoplePicker from "./PeoplePicker.tsx";
 import MembersPanel from "./MembersPanel.tsx";
 import Sheet from "./Sheet.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
@@ -65,6 +65,7 @@ export default function ChatRoom({
   notice,
   onSend,
   onAddMember,
+  onSearchPeople,
   loadMembers,
   onRemoveMember,
   onEditMessage,
@@ -96,6 +97,7 @@ export default function ChatRoom({
   notice: string | null;
   onSend: (content: string, replyTo?: number) => boolean;
   onAddMember: (username: string) => Promise<{ added: boolean }>;
+  onSearchPeople: (q: string) => Promise<Person[]>;
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
   onEditMessage: (messageId: number, content: string) => Promise<void>;
@@ -112,7 +114,10 @@ export default function ChatRoom({
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
-  const [addedNote, setAddedNote] = useState<string | null>(null);
+  // Who is already in the group (loaded when the "Add people" sheet opens) and who I just added.
+  const [memberIds, setMemberIds] = useState<Set<string>>(new Set());
+  const [justAdded, setJustAdded] = useState<Set<string>>(new Set());
+  const [addError, setAddError] = useState<string | null>(null);
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [deleteChatError, setDeleteChatError] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
@@ -212,10 +217,23 @@ export default function ChatRoom({
     return { id: m.replyTo.id, username: m.replyTo.username, text: m.replyTo.content, deleted: m.replyTo.deleted };
   };
 
-  const addPerson = async (username: string) => {
-    const result = await onAddMember(username);
-    setAddedNote(result.added ? `Added @${username}` : `@${username} is already in this group`);
-    setAdding(false);
+  const openAdd = () => {
+    setAdding(true);
+    setAddError(null);
+    setJustAdded(new Set());
+    loadMembers()
+      .then((list) => setMemberIds(new Set(list.map((m) => m.id))))
+      .catch(() => undefined); // not fatal: the server ignores someone who is already in
+  };
+
+  const addPerson = async (person: Person) => {
+    setAddError(null);
+    try {
+      await onAddMember(person.username);
+      setJustAdded((set) => new Set(set).add(person.id));
+    } catch (err) {
+      setAddError(errorText(err));
+    }
   };
 
   const deleteChat = async () => {
@@ -304,29 +322,19 @@ export default function ChatRoom({
             {!online && (
               <span className="rounded-full bg-fill px-2.5 py-1 text-xs font-medium text-ink-2">Reconnecting…</span>
             )}
-            {addedNote && <span className="text-xs text-ok">{addedNote}</span>}
             {canAdd && (
               <button
-                onClick={() => {
-                  setAdding((v) => !v);
-                  setAddedNote(null);
-                }}
+                onClick={openAdd}
                 className={headerButton}
-                aria-label={adding ? "Cancel adding" : "Add person"}
-                title="Add person"
+                aria-label="Add people"
+                title="Add people"
               >
-                {adding ? (
-                  "Cancel"
-                ) : (
-                  <>
-                    <svg {...icon}>
-                      <path d="M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1" />
-                      <circle cx="8.5" cy="7" r="3.5" />
-                      <path d="M19 8v6M16 11h6" />
-                    </svg>
-                    <span className="hidden sm:inline">Add person</span>
-                  </>
-                )}
+                <svg {...icon}>
+                  <path d="M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1" />
+                  <circle cx="8.5" cy="7" r="3.5" />
+                  <path d="M19 8v6M16 11h6" />
+                </svg>
+                <span className="hidden sm:inline">Add people</span>
               </button>
             )}
             {room.type === "direct" &&
@@ -368,12 +376,6 @@ export default function ChatRoom({
             )}
           </div>
         </header>
-
-        {adding && (
-          <div className="animate-fade border-b border-line px-4 py-2.5">
-            <InlineForm placeholder="username to add" button="Add" onSubmit={addPerson} />
-          </div>
-        )}
 
         <div className="px-4 pb-4 pt-2">
           {hasMore && (
@@ -509,6 +511,21 @@ export default function ChatRoom({
           </button>
         )}
       </form>
+
+      {adding && canAdd && (
+        <Sheet title="Add people" onClose={() => setAdding(false)}>
+          {addError && (
+            <p role="alert" className="mb-2 rounded-xl bg-fill px-3 py-2 text-sm text-danger">
+              {addError}
+            </p>
+          )}
+          <PeoplePicker
+            search={onSearchPeople}
+            onPick={(p) => void addPerson(p)}
+            disabledNote={(p) => (justAdded.has(p.id) ? "Added ✓" : memberIds.has(p.id) ? "In group" : null)}
+          />
+        </Sheet>
+      )}
 
       {showMembers && canSeeMembers && (
         <Sheet title="Group info" onClose={() => setShowMembers(false)}>
