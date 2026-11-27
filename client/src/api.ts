@@ -27,6 +27,15 @@ export type Room = {
   otherReadUpTo: number | null;
   // The system room (#general): nobody can leave it.
   isSystem: boolean;
+  // The newest message I may see here (for the preview line under the chat's name), or null.
+  lastMessage: {
+    id: number;
+    userId: string;
+    username: string;
+    content: string; // first 100 characters; "" if deleted
+    createdAt: string;
+    deleted: boolean;
+  } | null;
 };
 
 // One hit from searching my chats.

@@ -18,6 +18,7 @@ export default defineConfig({
       '/auth': API,
       '/rooms': API,
       '/dms': API,
+      '/search': API,
       '/ws': { target: API, ws: true },
     },
   },

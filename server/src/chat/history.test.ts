@@ -190,3 +190,32 @@ describe("GET /search", () => {
     expect((await search(alice, "   ")).status).toBe(400);
   });
 });
+
+describe("GET /rooms lastMessage (the preview under a chat's name)", () => {
+  type RoomRow = { id: string; lastMessage: null | { content: string; username: string; deleted: boolean } };
+  const listRooms = async (p: Person) => ((await get(p, "/rooms")).json() as { rooms: RoomRow[] }).rooms;
+
+  it("shows the newest message, hides deleted text, and respects my clear point", async () => {
+    const alice = await register("lm_alice");
+    const quiet = await makeGroup("lm_quiet", [alice]);
+    const busy = await makeGroup("lm_busy", [alice]);
+    const ids = await addMessages(busy, alice.userId, ["first", "second", "third"]);
+
+    let rows = await listRooms(alice);
+    expect(rows.find((r) => r.id === quiet)?.lastMessage).toBeNull();
+    expect(rows.find((r) => r.id === busy)?.lastMessage).toMatchObject({ content: "third", username: alice.username, deleted: false });
+
+    // Delete the newest: the preview keeps its place but shows no text.
+    await db.update(messages).set({ content: "", deletedAt: new Date() }).where(eq(messages.id, ids[2]!));
+    rows = await listRooms(alice);
+    expect(rows.find((r) => r.id === busy)?.lastMessage).toMatchObject({ content: "", deleted: true });
+
+    // Clear everything: nothing to preview any more.
+    await db
+      .update(roomMembers)
+      .set({ clearedBeforeId: ids[2]! })
+      .where(and(eq(roomMembers.roomId, busy), eq(roomMembers.userId, alice.userId)));
+    rows = await listRooms(alice);
+    expect(rows.find((r) => r.id === busy)?.lastMessage).toBeNull();
+  });
+});

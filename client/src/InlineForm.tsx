@@ -40,18 +40,18 @@ export default function InlineForm({
           onChange={(e) => setValue(e.target.value)}
           placeholder={placeholder}
           maxLength={64}
-          className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+          className="min-w-0 flex-1 rounded-xl bg-fill px-3 py-2 text-sm text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
         />
         <button
           type="submit"
           disabled={busy || !value.trim()}
-          className="rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+          className="rounded-xl bg-accent px-3.5 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-40"
         >
           {button}
         </button>
       </div>
       {error && (
-        <p role="alert" className="text-xs text-red-600">
+        <p role="alert" className="text-xs text-danger">
           {error}
         </p>
       )}

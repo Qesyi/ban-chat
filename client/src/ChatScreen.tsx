@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, roomLabel, type Room, type SearchResult, type User } from "./api.ts";
-import Avatar from "./Avatar.tsx";
 import ChatRoom from "./ChatRoom.tsx";
 import ProfilePanel from "./ProfilePanel.tsx";
-import Sidebar from "./Sidebar.tsx";
+import Sheet from "./Sheet.tsx";
+import Sidebar, { type Preview } from "./Sidebar.tsx";
 import { useChat } from "./useChat.ts";
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready" };
@@ -89,8 +89,11 @@ export default function ChatScreen({
         if (cancelled) return;
         setRooms(list);
         seedFrom(list);
+        // On a wide screen open #general straight away. On a phone start at the chat list instead
+        // (the screen only has room for one of the two).
         const first = list.find((r) => r.name === "general") ?? list[0];
-        setActiveId((current) => current ?? first?.id ?? null);
+        const wide = window.matchMedia("(min-width: 768px)").matches;
+        setActiveId((current) => current ?? (wide ? (first?.id ?? null) : null));
         setLoad({ status: "ready" });
       })
       .catch((err: unknown) => {
@@ -166,40 +169,50 @@ export default function ChatScreen({
 
   const activeRoom = rooms.find((r) => r.id === activeId);
 
+  // The line under each chat's name: the newest message. The live list wins (it updates as people
+  // talk); before a room is joined we use what the server sent with the room list.
+  const previews = useMemo(() => {
+    const out: Record<string, Preview | null> = {};
+    for (const room of rooms) {
+      const live = messagesByRoom[room.id];
+      const m = live && live.length > 0 ? live[live.length - 1] : undefined;
+      const source = m
+        ? { userId: m.userId, username: m.username, content: m.content, createdAt: m.createdAt, deleted: m.deletedAt !== null }
+        : room.lastMessage;
+      if (!source) {
+        out[room.id] = null;
+        continue;
+      }
+      const who = source.userId === user.id ? "You" : source.username;
+      // In a group say who spoke; in a DM only say it when it was me.
+      const prefix = room.type === "group" || source.userId === user.id ? `${who}: ` : "";
+      out[room.id] = {
+        text: source.deleted ? "This message was deleted" : prefix + source.content,
+        at: source.createdAt,
+        deleted: source.deleted,
+      };
+    }
+    return out;
+  }, [rooms, messagesByRoom, user.id]);
+
+  // Most recent conversation first, like every messaging app. Chats with no messages go last.
+  const sortedRooms = useMemo(
+    () => [...rooms].sort((a, b) => (previews[b.id]?.at ?? "").localeCompare(previews[a.id]?.at ?? "")),
+    [rooms, previews],
+  );
+
   return (
-    <div className="mx-auto flex h-full max-w-4xl flex-col bg-white shadow-lg dark:bg-zinc-900">
-      <header className="flex items-center justify-between bg-violet-600 px-4 py-3 text-white">
-        <h1 className="text-lg font-semibold">Chat</h1>
-        <div className="flex items-center gap-3 text-sm">
-          <button
-            onClick={() => setShowProfile((v) => !v)}
-            aria-expanded={showProfile}
-            className="flex items-center gap-2 rounded-full bg-white/10 py-0.5 pl-0.5 pr-3 hover:bg-white/20"
-          >
-            <Avatar name={user.username} size="sm" />
-            <span>@{user.username}</span>
-          </button>
-        </div>
-      </header>
-
-      {showProfile && (
-        <ProfilePanel
-          user={user}
-          onSave={saveAbout}
-          onSavePresence={savePresence}
-          onLogout={logout}
-          onClose={() => setShowProfile(false)}
-        />
-      )}
-
-      {load.status === "loading" && <p className="p-4 text-zinc-500">Loading…</p>}
-      {load.status === "error" && <p className="p-4 text-red-600">{load.message}</p>}
+    <div className="flex h-full bg-canvas text-ink">
+      {load.status === "loading" && <p className="p-6 text-ink-2">Loading…</p>}
+      {load.status === "error" && <p className="p-6 text-danger">{load.message}</p>}
       {load.status === "ready" && (
-        <div className="flex min-h-0 flex-1">
+        <>
           {/* Phones show EITHER the list OR the chat; wider screens show both. */}
           <Sidebar
             className={activeRoom ? "hidden md:flex" : "flex"}
-            rooms={rooms}
+            user={user}
+            rooms={sortedRooms}
+            previews={previews}
             activeId={activeId}
             unread={unread}
             onSelect={openRoom}
@@ -207,6 +220,7 @@ export default function ChatScreen({
             onOpenDm={openDm}
             onSearch={search}
             onOpenResult={openResult}
+            onOpenProfile={() => setShowProfile(true)}
           />
           {activeRoom ? (
             // key = room id: switching rooms starts with a fresh draft box
@@ -275,11 +289,18 @@ export default function ChatScreen({
               onBack={() => openRoom(null)}
             />
           ) : (
-            <div className="hidden flex-1 items-center justify-center text-zinc-500 md:flex">
-              Pick a chat, or start a new one.
+            <div className="hidden flex-1 flex-col items-center justify-center gap-1 bg-surface text-center md:flex">
+              <p className="text-lg font-semibold text-ink">No chat selected</p>
+              <p className="text-sm text-ink-2">Pick a conversation, or start a new one.</p>
             </div>
           )}
-        </div>
+        </>
+      )}
+
+      {showProfile && (
+        <Sheet title="Profile" onClose={() => setShowProfile(false)}>
+          <ProfilePanel user={user} onSave={saveAbout} onSavePresence={savePresence} onLogout={logout} />
+        </Sheet>
       )}
     </div>
   );

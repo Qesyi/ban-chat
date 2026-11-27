@@ -10,13 +10,11 @@ export default function ProfilePanel({
   onSave,
   onSavePresence,
   onLogout,
-  onClose,
 }: {
   user: User;
   onSave: (about: string) => Promise<void>;
   onSavePresence: (showPresence: boolean) => Promise<void>;
   onLogout: () => void;
-  onClose: () => void;
 }) {
   const [about, setAbout] = useState(user.about);
   const [busy, setBusy] = useState(false);
@@ -57,20 +55,15 @@ export default function ProfilePanel({
   };
 
   return (
-    <div className="border-b border-zinc-200 bg-zinc-50 px-4 py-4 text-sm dark:border-zinc-800 dark:bg-zinc-950">
-      <div className="flex items-center gap-4">
+    <div className="text-sm">
+      <div className="flex flex-col items-center gap-1 pb-4 pt-1 text-center">
         <Avatar name={user.username} size="lg" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-100">@{user.username}</p>
-          <p className="truncate text-xs text-zinc-500">{user.email}</p>
-        </div>
-        <button onClick={onClose} className="self-start text-xs text-zinc-500 hover:underline">
-          Close
-        </button>
+        <p className="mt-2 text-xl font-semibold tracking-tight text-ink">@{user.username}</p>
+        <p className="text-xs text-ink-2">{user.email}</p>
       </div>
 
-      <form onSubmit={submit} className="mt-4 space-y-2">
-        <label htmlFor="about" className="block text-xs font-medium text-zinc-500">
+      <form onSubmit={submit} className="space-y-2">
+        <label htmlFor="about" className="block px-1 text-xs font-medium uppercase tracking-wide text-ink-2">
           About
         </label>
         <textarea
@@ -83,62 +76,64 @@ export default function ProfilePanel({
           maxLength={MAX_ABOUT}
           rows={2}
           placeholder="Say something about yourself"
-          className="w-full resize-none rounded-lg border border-zinc-300 bg-white px-3 py-2 text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+          className="w-full resize-none rounded-2xl bg-fill px-3.5 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
         />
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs text-zinc-500">
+        <div className="flex items-center justify-between gap-3 px-1">
+          <span className="text-xs text-ink-3">
             {about.length}/{MAX_ABOUT}
           </span>
           <div className="flex items-center gap-3">
-            {saved && <span className="text-xs text-emerald-600">Saved</span>}
+            {saved && <span className="text-xs text-ok">Saved</span>}
             <button
               type="submit"
               disabled={busy || !changed}
-              className="rounded-lg bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+              className="rounded-full bg-accent px-4 py-1.5 font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-40"
             >
               Save
             </button>
           </div>
         </div>
         {error && (
-          <p role="alert" className="text-xs text-red-600">
+          <p role="alert" className="px-1 text-xs text-danger">
             {error}
           </p>
         )}
       </form>
 
-      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-        <label className="flex cursor-pointer items-start gap-3">
-          <input
-            type="checkbox"
-            checked={user.showPresence}
-            disabled={presenceBusy}
-            onChange={() => void togglePresence()}
-            className="mt-1 h-4 w-4 accent-violet-600"
-          />
-          <span>
-            <span className="block font-medium text-zinc-900 dark:text-zinc-100">Show when I'm online</span>
-            <span className="block text-xs text-zinc-500">
-              Shows your online status and "last seen" to people you chat with. If you turn it off, you can't see
-              theirs either.
-            </span>
+      <label className="mt-5 flex cursor-pointer items-center justify-between gap-4 rounded-2xl bg-fill px-4 py-3">
+        <span>
+          <span className="block font-medium text-ink">Show when I'm online</span>
+          <span className="mt-0.5 block text-xs text-ink-2">
+            Shows your online status and "last seen" to people you chat with. If you turn it off, you can't see
+            theirs either.
           </span>
-        </label>
-        {presenceError && (
-          <p role="alert" className="mt-1 text-xs text-red-600">
-            {presenceError}
-          </p>
-        )}
-      </div>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          checked={user.showPresence}
+          disabled={presenceBusy}
+          onChange={() => void togglePresence()}
+          className="peer sr-only"
+        />
+        {/* The switch: a track with a sliding knob, driven by the (hidden) checkbox next to it. */}
+        <span
+          aria-hidden="true"
+          className="relative h-7 w-12 shrink-0 rounded-full bg-fill-2 transition-colors peer-checked:bg-ok peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-50 after:absolute after:left-0.5 after:top-0.5 after:h-6 after:w-6 after:rounded-full after:bg-white after:shadow after:transition-transform after:content-[''] peer-checked:after:translate-x-5"
+        />
+      </label>
+      {presenceError && (
+        <p role="alert" className="mt-1 px-1 text-xs text-danger">
+          {presenceError}
+        </p>
+      )}
 
-      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-        <button
-          onClick={onLogout}
-          className="rounded-lg border border-red-300 px-3 py-1.5 font-medium text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950"
-        >
-          Log out
-        </button>
-      </div>
+      <button
+        onClick={onLogout}
+        className="mt-5 w-full rounded-2xl bg-fill py-3 text-[15px] font-semibold text-danger hover:bg-fill-2"
+      >
+        Log out
+      </button>
     </div>
   );
 }

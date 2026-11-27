@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import { roomLabel, type Room, type SearchResult } from "./api.ts";
+import { roomLabel, type Room, type SearchResult, type User } from "./api.ts";
+import Avatar from "./Avatar.tsx";
 import InlineForm from "./InlineForm.tsx";
+
+// What the sidebar shows under a chat's name. Worked out by the screen (it knows the live messages).
+export type Preview = { text: string; at: string; deleted: boolean };
 
 // Show the snippet with the searched words highlighted.
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -9,7 +13,7 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return (
     <>
       {text.slice(0, at)}
-      <mark className="rounded bg-amber-200 px-0.5 text-zinc-900">{text.slice(at, at + query.length)}</mark>
+      <mark className="rounded-sm bg-accent-soft px-0.5 text-ink">{text.slice(at, at + query.length)}</mark>
       {text.slice(at + query.length)}
     </>
   );
@@ -19,8 +23,26 @@ function resultLabel(r: SearchResult): string {
   return r.roomType === "group" ? `#${r.roomName ?? "group"}` : `@${r.otherUsername ?? "deleted user"}`;
 }
 
+// "14:32" today, "Yesterday", a weekday within the last week, otherwise "3 Nov".
+function shortTime(iso: string): string {
+  const then = new Date(iso);
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const daysAgo = Math.floor((startOfToday.getTime() - then.getTime()) / dayMs) + 1;
+  if (then >= startOfToday) return then.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (daysAgo <= 1) return "Yesterday";
+  if (daysAgo < 7) return then.toLocaleDateString([], { weekday: "short" });
+  return then.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+const iconButton =
+  "flex h-9 w-9 items-center justify-center rounded-full text-accent hover:bg-fill active:bg-fill-2";
+
 export default function Sidebar({
+  user,
   rooms,
+  previews,
   activeId,
   unread,
   onSelect,
@@ -28,9 +50,12 @@ export default function Sidebar({
   onOpenDm,
   onSearch,
   onOpenResult,
+  onOpenProfile,
   className,
 }: {
+  user: User;
   rooms: Room[];
+  previews: Record<string, Preview | null>;
   activeId: string | null;
   unread: Record<string, number>;
   onSelect: (roomId: string) => void;
@@ -38,9 +63,11 @@ export default function Sidebar({
   onOpenDm: (username: string) => Promise<void>;
   onSearch: (q: string) => Promise<SearchResult[]>;
   onOpenResult: (result: SearchResult) => void;
+  onOpenProfile: () => void;
   className: string;
 }) {
   const [query, setQuery] = useState("");
+  const [showNew, setShowNew] = useState(false);
   // The answer remembers WHICH query it is for, so a slow old answer can never be shown for a newer query.
   const [answer, setAnswer] = useState<{ q: string; hits: SearchResult[]; failed: boolean } | null>(null);
   const q = query.trim();
@@ -64,36 +91,96 @@ export default function Sidebar({
   const current = searching && answer?.q === q ? answer : null;
 
   return (
-    <aside className={"min-h-0 w-full shrink-0 flex-col border-r border-zinc-200 md:w-64 dark:border-zinc-800 " + className}>
-      <div className="relative border-b border-zinc-200 p-2 dark:border-zinc-800">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search messages"
-          aria-label="Search messages"
-          maxLength={100}
-          className="w-full rounded-full border border-zinc-300 bg-white py-1.5 pl-3 pr-8 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-        />
-        {query && (
-          <button
-            onClick={() => setQuery("")}
-            aria-label="Clear search"
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-zinc-500 hover:text-zinc-800"
+    <aside
+      className={
+        "min-h-0 w-full shrink-0 flex-col border-line bg-surface md:w-[22rem] md:border-r " + className
+      }
+    >
+      {/* Frosted header: large title + actions + search pill. */}
+      <div className="glass sticky top-0 z-10 px-4 pb-3 pt-4">
+        <div className="flex items-center justify-between">
+          <h1 className="text-[28px] font-bold leading-9 tracking-tight text-ink">Chats</h1>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setShowNew((v) => !v)}
+              aria-expanded={showNew}
+              aria-label="New chat"
+              title="New chat"
+              className={iconButton + (showNew ? " bg-fill" : "")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
+            <button
+              onClick={onOpenProfile}
+              aria-label="Your profile"
+              title={`@${user.username}`}
+              className="rounded-full p-0.5 hover:bg-fill"
+            >
+              <Avatar name={user.username} size="sm" />
+            </button>
+          </div>
+        </div>
+
+        <div className="relative mt-3">
+          <svg
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            aria-hidden="true"
           >
-            ✕
-          </button>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search"
+            aria-label="Search messages"
+            maxLength={100}
+            className="w-full rounded-xl bg-fill py-2 pl-9 pr-8 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
+          />
+          {query && (
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-ink-3 text-[10px] text-surface"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {showNew && (
+          <div className="animate-fade mt-3 space-y-3 rounded-2xl bg-fill p-3">
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-ink-2">New group</p>
+              <InlineForm placeholder="group-name" button="Create" onSubmit={onCreateGroup} />
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-ink-2">Message someone</p>
+              <InlineForm placeholder="their username" button="Open" onSubmit={onOpenDm} />
+            </div>
+          </div>
         )}
       </div>
 
-      {query && (
-        <div className="flex-1 overflow-y-auto text-sm">
-          {!searching && <p className="p-4 text-xs text-zinc-500">Type at least 2 characters.</p>}
-          {searching && !current && <p className="p-4 text-xs text-zinc-500">Searching…</p>}
-          {current?.failed && <p className="p-4 text-xs text-red-600">Search failed. Try again.</p>}
+      {query ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 text-sm">
+          {!searching && <p className="p-4 text-xs text-ink-2">Type at least 2 characters.</p>}
+          {searching && !current && <p className="p-4 text-xs text-ink-2">Searching…</p>}
+          {current?.failed && <p className="p-4 text-xs text-danger">Search failed. Try again.</p>}
           {current && !current.failed && current.hits.length === 0 && (
-            <p className="p-4 text-xs text-zinc-500">No messages found.</p>
+            <p className="p-4 text-xs text-ink-2">No messages found.</p>
           )}
-          <ul>
+          <ul className="space-y-0.5">
             {current?.hits.map((r) => (
               <li key={r.messageId}>
                 <button
@@ -101,16 +188,14 @@ export default function Sidebar({
                     setQuery("");
                     onOpenResult(r);
                   }}
-                  className="block w-full px-4 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="block w-full rounded-xl px-3 py-2.5 text-left hover:bg-fill"
                 >
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">{resultLabel(r)}</span>
-                    <span className="shrink-0 text-[11px] text-zinc-500">
-                      {new Date(r.createdAt).toLocaleDateString([], { day: "numeric", month: "short" })}
-                    </span>
+                    <span className="truncate font-semibold text-ink">{resultLabel(r)}</span>
+                    <span className="shrink-0 text-xs text-ink-3">{shortTime(r.createdAt)}</span>
                   </span>
-                  <span className="block truncate text-xs text-zinc-500">@{r.username}</span>
-                  <span className="mt-0.5 block break-words text-xs text-zinc-700 dark:text-zinc-300">
+                  <span className="block truncate text-xs text-ink-2">@{r.username}</span>
+                  <span className="mt-0.5 block break-words text-[13px] text-ink">
                     <Highlighted text={r.snippet} query={q} />
                   </span>
                 </button>
@@ -118,43 +203,50 @@ export default function Sidebar({
             ))}
           </ul>
         </div>
-      )}
-
-      <ul className={"flex-1 overflow-y-auto " + (query ? "hidden" : "")}>
-        {rooms.map((room) => {
-          const count = unread[room.id] ?? 0;
-          const active = room.id === activeId;
-          return (
-            <li key={room.id}>
-              <button
-                onClick={() => onSelect(room.id)}
-                className={
-                  "flex w-full items-center justify-between gap-2 px-4 py-3 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 " +
-                  (active ? "bg-violet-50 dark:bg-zinc-800" : "")
-                }
-              >
-                <span className="truncate text-zinc-900 dark:text-zinc-100">{roomLabel(room)}</span>
-                {count > 0 && (
-                  <span className="rounded-full bg-violet-600 px-2 py-0.5 text-xs font-medium text-white">
-                    {count > 99 ? "99+" : count}
+      ) : (
+        <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+          {rooms.map((room) => {
+            const count = unread[room.id] ?? 0;
+            const active = room.id === activeId;
+            const label = roomLabel(room);
+            const preview = previews[room.id];
+            return (
+              <li key={room.id}>
+                <button
+                  onClick={() => onSelect(room.id)}
+                  aria-current={active ? "true" : undefined}
+                  className={
+                    "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors " +
+                    (active ? "bg-accent-soft" : "hover:bg-fill")
+                  }
+                >
+                  <Avatar name={label.replace(/^[#@]/, "")} size="row" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-[15px] font-semibold text-ink">{label}</span>
+                      {preview && (
+                        <span className={"shrink-0 text-xs " + (count > 0 ? "font-medium text-accent" : "text-ink-3")}>
+                          {shortTime(preview.at)}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-0.5 flex items-center justify-between gap-2">
+                      <span className={"truncate text-sm text-ink-2 " + (preview?.deleted ? "italic" : "")}>
+                        {preview ? preview.text : room.description || "No messages yet"}
+                      </span>
+                      {count > 0 && (
+                        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent">
+                          {count > 99 ? "99+" : count}
+                        </span>
+                      )}
+                    </span>
                   </span>
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-
-      <div className={"space-y-3 border-t border-zinc-200 p-3 dark:border-zinc-800 " + (query ? "hidden" : "")}>
-        <div>
-          <p className="mb-1 text-xs font-medium text-zinc-500">New group</p>
-          <InlineForm placeholder="group-name" button="Create" onSubmit={onCreateGroup} />
-        </div>
-        <div>
-          <p className="mb-1 text-xs font-medium text-zinc-500">Message someone</p>
-          <InlineForm placeholder="their username" button="Open" onSubmit={onOpenDm} />
-        </div>
-      </div>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </aside>
   );
 }

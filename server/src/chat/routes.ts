@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger, FastifyPluginAsync } from "fastify";
-import { and, eq, ne, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { messages, roomMembers, rooms, users } from "../db/schema.js";
@@ -130,6 +130,34 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
     // Online / last seen (DMs only). Shown only if BOTH of us allow it (if I hide mine, I don't see
     // theirs either, like WhatsApp). Presence is a nicety: if Redis fails the list still loads,
     // just without it (null = "unknown, show nothing").
+    // The newest message I may see in each room, for the one-line preview under a chat's name.
+    // (DISTINCT ON keeps the first row per room of the newest-first ordering.)
+    const roomIds = rows.map((r) => r.id);
+    const lastRows =
+      roomIds.length === 0
+        ? []
+        : await db
+            .selectDistinctOn([messages.roomId], {
+              roomId: messages.roomId,
+              id: messages.id,
+              userId: messages.userId,
+              username: users.username,
+              content: sql<string>`left(${messages.content}, 100)`,
+              createdAt: messages.createdAt,
+              deletedAt: messages.deletedAt,
+            })
+            .from(messages)
+            .innerJoin(roomMembers, and(eq(roomMembers.roomId, messages.roomId), eq(roomMembers.userId, me)))
+            .innerJoin(users, eq(users.id, messages.userId))
+            .where(
+              and(
+                inArray(messages.roomId, roomIds),
+                gt(messages.id, sql`coalesce(${roomMembers.clearedBeforeId}, 0)`),
+              ),
+            )
+            .orderBy(messages.roomId, desc(messages.id));
+    const lastByRoom = new Map(lastRows.map((m) => [m.roomId, m]));
+
     const mine = await db.select({ showPresence: users.showPresence }).from(users).where(eq(users.id, me)).limit(1);
     const iShow = mine[0]?.showPresence ?? true;
     let online = new Set<string>();
@@ -151,6 +179,18 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
         const isOnline = visible && online.has(room.otherUserId ?? "");
         return {
           ...room,
+          lastMessage: (() => {
+            const m = lastByRoom.get(room.id);
+            if (!m) return null;
+            return {
+              id: m.id,
+              userId: m.userId,
+              username: m.username,
+              content: m.deletedAt ? "" : m.content,
+              createdAt: m.createdAt.toISOString(),
+              deleted: m.deletedAt !== null,
+            };
+          })(),
           otherOnline: visible ? isOnline : null,
           otherLastSeen: visible && !isOnline ? (otherLastSeenAt?.toISOString() ?? null) : null,
         };
