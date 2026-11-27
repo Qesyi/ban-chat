@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText } from "./api.ts";
-import { REACTION_EMOJIS } from "./reactions.ts";
+import MessageMenu from "./MessageMenu.tsx";
+import { MENU_WIDTH, menuHeight } from "./messageMenuLayout.ts";
 import type { ChatMessage } from "./types.ts";
 
 const MAX_LENGTH = 2000; // same limit as the server
@@ -73,8 +74,8 @@ export default function MessageBubble({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [showTray, setShowTray] = useState(false);
-  const [showActions, setShowActions] = useState(false); // tap/click a bubble to show its toolbar (hover works too)
+  const [menu, setMenu] = useState<{ top: number; left: number } | null>(null); // the open actions menu
+  const bubbleRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -120,7 +121,7 @@ export default function MessageBubble({
 
   // Clicking your own reaction takes it back; any other emoji sets (or replaces) it.
   const pickEmoji = (emoji: string) =>
-    void run(() => onReact(emoji === myReaction ? null : emoji), () => setShowTray(false));
+    void run(() => onReact(emoji === myReaction ? null : emoji), () => setMenu(null));
 
   const canAct = !deleted && !editing && !confirmDelete;
   // Bubbles in a run join up: the corner on the sender's side is tight, and tight on the top too
@@ -128,7 +129,21 @@ export default function MessageBubble({
   const corners = mine
     ? "rounded-br-md" + (startsGroup ? "" : " rounded-tr-md")
     : "rounded-bl-md" + (startsGroup ? "" : " rounded-tl-md");
-  const toolButton = "flex h-8 w-8 items-center justify-center rounded-full text-base hover:bg-fill disabled:opacity-40";
+  // Open the menu next to the bubble: below it if it fits, else above, else centred; on the
+  // bubble's own side (right edge for mine, left edge for theirs), kept inside the screen.
+  const openMenu = () => {
+    const el = bubbleRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const actions = 1 + (canEdit ? 1 : 0) + (mine ? 1 : 0) + 1; // reply, copy, (edit), (delete)
+    const h = menuHeight(actions);
+    const gap = 6;
+    let top = r.bottom + gap;
+    if (top + h > window.innerHeight - 8) top = r.top - gap - h;
+    if (top < 8) top = Math.max(8, (window.innerHeight - h) / 2);
+    const left = Math.min(Math.max(8, mine ? r.right - MENU_WIDTH : r.left), window.innerWidth - MENU_WIDTH - 8);
+    setMenu({ top, left });
+  };
   const showMeta = endsGroup || (message.editedAt && !deleted);
 
   return (
@@ -141,85 +156,35 @@ export default function MessageBubble({
       }
     >
       <div className="group relative max-w-[min(78%,34rem)]">
-        {/* The toolbar floats above the bubble on hover / focus / tap. */}
+        {/* A small chevron beside the bubble on hover (desktop). On a phone just tap the bubble. */}
         {canAct && (
-          <div
+          <button
+            onClick={openMenu}
+            aria-label="Message actions"
+            title="Message actions"
             className={
-              "absolute bottom-full z-10 pb-1 group-focus-within:flex group-hover:flex " +
-              (showActions || showTray ? "flex " : "hidden ") +
-              (mine ? "right-0" : "left-0")
+              "absolute top-1/2 z-[1] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-ink-2 opacity-0 hover:bg-fill focus:opacity-100 group-hover:opacity-100 " +
+              (mine ? "right-full mr-1" : "left-full ml-1")
             }
           >
-            <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface p-0.5 shadow-lg">
-              {showTray ? (
-                <>
-                  {REACTION_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      onClick={() => pickEmoji(emoji)}
-                      disabled={busy}
-                      aria-label={`React ${emoji}`}
-                      className={toolButton + " text-lg transition-transform hover:scale-125 " + (emoji === myReaction ? "bg-accent-soft" : "")}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                  <button onClick={() => setShowTray(false)} aria-label="Close reactions" className={toolButton + " text-sm text-ink-2"}>
-                    ✕
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button onClick={() => setShowTray(true)} aria-label="React" title="React" className={toolButton}>
-                    🙂
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowActions(false);
-                      onReply();
-                    }}
-                    aria-label="Reply"
-                    title="Reply"
-                    className={toolButton + " text-ink-2"}
-                  >
-                    ↩
-                  </button>
-                  {canEdit && (
-                    <button
-                      onClick={() => {
-                        setDraft(message.content);
-                        setEditing(true);
-                        setShowActions(false);
-                      }}
-                      aria-label="Edit"
-                      title="Edit"
-                      className={toolButton + " text-ink-2"}
-                    >
-                      ✎
-                    </button>
-                  )}
-                  {mine && (
-                    <button
-                      onClick={() => {
-                        setConfirmDelete(true);
-                        setShowActions(false);
-                      }}
-                      aria-label="Delete"
-                      title="Delete"
-                      className={toolButton}
-                    >
-                      🗑
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
         )}
 
         <div
           id={`msg-${message.id}`}
-          onClick={() => canAct && !showTray && setShowActions((v) => !v)}
+          ref={bubbleRef}
+          onClick={() => {
+            // Tapping opens the menu, but not when the person was just selecting text to copy by hand.
+            if (canAct && !window.getSelection()?.toString()) openMenu();
+          }}
+          onContextMenu={(e) => {
+            if (!canAct) return;
+            e.preventDefault();
+            openMenu();
+          }}
           title={new Date(message.createdAt).toLocaleString()}
           className={
             "rounded-[1.25rem] px-3.5 py-2 text-[15px] leading-snug transition-shadow " +
@@ -229,7 +194,7 @@ export default function MessageBubble({
           }
         >
           {showName && (
-            <button onClick={onOpenSender} className="mb-0.5 block text-left text-xs font-semibold text-accent hover:underline">
+            <button onClick={(e) => (e.stopPropagation(), onOpenSender())} className="mb-0.5 block text-left text-xs font-semibold text-accent hover:underline">
               {message.username}
             </button>
           )}
@@ -343,6 +308,37 @@ export default function MessageBubble({
           </div>
         )}
       </div>
+
+      {menu && canAct && (
+        <MessageMenu
+          top={menu.top}
+          left={menu.left}
+          myReaction={myReaction}
+          text={message.content}
+          canReply
+          canCopy
+          canEdit={canEdit}
+          canDelete={mine}
+          onReact={(emoji) => {
+            setMenu(null); // close first, so an error shows on the bubble, not behind the menu
+            pickEmoji(emoji);
+          }}
+          onReply={() => {
+            setMenu(null);
+            onReply();
+          }}
+          onEdit={() => {
+            setMenu(null);
+            setDraft(message.content);
+            setEditing(true);
+          }}
+          onDelete={() => {
+            setMenu(null);
+            setConfirmDelete(true);
+          }}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
