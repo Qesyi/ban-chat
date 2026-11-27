@@ -27,7 +27,7 @@ function renderContent(content: string, mentions: string[], myUsername: string) 
     return (
       <span
         key={i}
-        className={name === myUsername ? "rounded bg-amber-300/50 px-0.5 font-semibold" : "font-semibold underline"}
+        className={name === myUsername ? "rounded bg-amber-300/60 px-0.5 font-semibold text-black" : "font-semibold underline"}
       >
         {part}
       </span>
@@ -35,13 +35,15 @@ function renderContent(content: string, mentions: string[], myUsername: string) 
   });
 }
 
-const action = "text-[11px] underline-offset-2 opacity-70 hover:underline hover:opacity-100 disabled:opacity-40";
+const action = "text-xs underline-offset-2 opacity-80 hover:underline hover:opacity-100 disabled:opacity-40";
 
 export default function MessageBubble({
   message,
   mine,
   tick,
   showName,
+  startsGroup,
+  endsGroup,
   meId,
   myUsername,
   quote,
@@ -55,6 +57,8 @@ export default function MessageBubble({
   mine: boolean;
   tick: Tick | null;
   showName: boolean;
+  startsGroup: boolean; // first bubble of a run from the same person (gets the name and more air above)
+  endsGroup: boolean; // last bubble of the run (gets the time and ticks)
   meId: string;
   myUsername: string;
   quote: Quote | null;
@@ -68,6 +72,7 @@ export default function MessageBubble({
   const [draft, setDraft] = useState(message.content);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showTray, setShowTray] = useState(false);
+  const [showActions, setShowActions] = useState(false); // tap/click a bubble to show its toolbar (hover works too)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -115,64 +120,205 @@ export default function MessageBubble({
   const pickEmoji = (emoji: string) =>
     void run(() => onReact(emoji === myReaction ? null : emoji), () => setShowTray(false));
 
-  return (
-    <div className={mine ? "flex justify-end" : "flex justify-start"}>
-      <div
-        id={`msg-${message.id}`}
-        className={
-          "max-w-[75%] rounded-2xl px-3 py-2 transition-shadow " +
-          (mine ? "bg-violet-600 text-white" : "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100")
-        }
-      >
-        {showName && <p className="text-xs font-semibold opacity-70">{message.username}</p>}
+  const canAct = !deleted && !editing && !confirmDelete;
+  // Bubbles in a run join up: the corner on the sender's side is tight, and tight on the top too
+  // once it is not the first of the run.
+  const corners = mine
+    ? "rounded-br-md" + (startsGroup ? "" : " rounded-tr-md")
+    : "rounded-bl-md" + (startsGroup ? "" : " rounded-tl-md");
+  const toolButton = "flex h-8 w-8 items-center justify-center rounded-full text-base hover:bg-fill disabled:opacity-40";
+  const showMeta = endsGroup || (message.editedAt && !deleted);
 
-        {quote && (
-          <button
-            onClick={() => onJump(quote.id)}
-            className="mb-1 block w-full rounded-lg border-l-4 border-current bg-black/10 px-2 py-1 text-left text-xs dark:bg-white/10"
+  return (
+    <div
+      className={
+        "flex flex-col " +
+        (mine ? "items-end " : "items-start ") +
+        (startsGroup ? "mt-3 " : "mt-0.5 ") +
+        (message.reactions.length > 0 ? "mb-2.5" : "")
+      }
+    >
+      <div className="group relative max-w-[min(78%,34rem)]">
+        {/* The toolbar floats above the bubble on hover / focus / tap. */}
+        {canAct && (
+          <div
+            className={
+              "absolute bottom-full z-10 pb-1 group-focus-within:flex group-hover:flex " +
+              (showActions || showTray ? "flex " : "hidden ") +
+              (mine ? "right-0" : "left-0")
+            }
           >
-            <span className="block truncate font-semibold opacity-80">@{quote.username}</span>
-            <span className={"block truncate opacity-70 " + (quote.deleted ? "italic" : "")}>
-              {quote.deleted ? "This message was deleted" : quote.text}
-            </span>
-          </button>
+            <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface p-0.5 shadow-lg">
+              {showTray ? (
+                <>
+                  {REACTION_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      onClick={() => pickEmoji(emoji)}
+                      disabled={busy}
+                      aria-label={`React ${emoji}`}
+                      className={toolButton + " text-lg transition-transform hover:scale-125 " + (emoji === myReaction ? "bg-accent-soft" : "")}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  <button onClick={() => setShowTray(false)} aria-label="Close reactions" className={toolButton + " text-sm text-ink-2"}>
+                    ✕
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button onClick={() => setShowTray(true)} aria-label="React" title="React" className={toolButton}>
+                    🙂
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowActions(false);
+                      onReply();
+                    }}
+                    aria-label="Reply"
+                    title="Reply"
+                    className={toolButton + " text-ink-2"}
+                  >
+                    ↩
+                  </button>
+                  {canEdit && (
+                    <button
+                      onClick={() => {
+                        setDraft(message.content);
+                        setEditing(true);
+                        setShowActions(false);
+                      }}
+                      aria-label="Edit"
+                      title="Edit"
+                      className={toolButton + " text-ink-2"}
+                    >
+                      ✎
+                    </button>
+                  )}
+                  {mine && (
+                    <button
+                      onClick={() => {
+                        setConfirmDelete(true);
+                        setShowActions(false);
+                      }}
+                      aria-label="Delete"
+                      title="Delete"
+                      className={toolButton}
+                    >
+                      🗑
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         )}
 
-        {deleted ? (
-          <p className="italic opacity-70">This message was deleted</p>
-        ) : editing ? (
-          <form onSubmit={saveEdit} className="space-y-1">
-            <input
-              autoFocus
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              maxLength={MAX_LENGTH}
-              aria-label="Edit message"
-              className="w-full rounded-lg bg-white px-2 py-1 text-zinc-900 outline-none"
-            />
-            <div className="flex items-center gap-3">
-              <button type="submit" disabled={busy || !draft.trim()} className={action}>
-                Save
-              </button>
+        <div
+          id={`msg-${message.id}`}
+          onClick={() => canAct && !showTray && setShowActions((v) => !v)}
+          title={new Date(message.createdAt).toLocaleString()}
+          className={
+            "rounded-[1.25rem] px-3.5 py-2 text-[15px] leading-snug transition-shadow " +
+            corners +
+            " " +
+            (mine ? "bg-bubble-out text-on-accent" : "bg-bubble-in text-ink")
+          }
+        >
+          {showName && <p className="mb-0.5 text-xs font-semibold text-accent">{message.username}</p>}
+
+          {quote && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onJump(quote.id);
+              }}
+              className={
+                "mb-1.5 block w-full rounded-lg border-l-2 px-2 py-1 text-left text-xs " +
+                (mine ? "border-white/70 bg-white/15" : "border-accent bg-fill")
+              }
+            >
+              <span className="block truncate font-semibold opacity-90">@{quote.username}</span>
+              <span className={"block truncate opacity-75 " + (quote.deleted ? "italic" : "")}>
+                {quote.deleted ? "This message was deleted" : quote.text}
+              </span>
+            </button>
+          )}
+
+          {deleted ? (
+            <p className="italic opacity-70">This message was deleted</p>
+          ) : editing ? (
+            <form onSubmit={saveEdit} className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+              <input
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                maxLength={MAX_LENGTH}
+                aria-label="Edit message"
+                className="w-full rounded-lg bg-surface px-2 py-1 text-ink outline-none"
+              />
+              <div className="flex items-center gap-3">
+                <button type="submit" disabled={busy || !draft.trim()} className={action + " font-semibold"}>
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditing(false);
+                    setDraft(message.content);
+                    setError(null);
+                  }}
+                  className={action}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <p className="break-words whitespace-pre-wrap">{renderContent(message.content, message.mentions, myUsername)}</p>
+          )}
+
+          {confirmDelete && (
+            <div className="mt-1.5 flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
               <button
-                type="button"
-                onClick={() => {
-                  setEditing(false);
-                  setDraft(message.content);
-                  setError(null);
-                }}
-                className={action}
+                onClick={() => void run(onDelete, () => setConfirmDelete(false))}
+                disabled={busy}
+                className={action + " font-semibold"}
               >
+                Delete for everyone
+              </button>
+              <button onClick={() => setConfirmDelete(false)} className={action}>
                 Cancel
               </button>
             </div>
-          </form>
-        ) : (
-          <p className="break-words whitespace-pre-wrap">{renderContent(message.content, message.mentions, myUsername)}</p>
-        )}
+          )}
 
+          {error && (
+            <p role="alert" className="mt-1 text-xs font-medium opacity-90">
+              {error}
+            </p>
+          )}
+
+          {showMeta && (
+            <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px]">
+              {message.editedAt && !deleted && <span className="opacity-60">edited</span>}
+              {endsGroup && <span className="opacity-60">{formatTime(message.createdAt)}</span>}
+              {tick && endsGroup && (
+                <span
+                  aria-label={tick === "sent" ? "Sent" : tick === "delivered" ? "Delivered" : "Read"}
+                  className={tick === "read" ? "font-bold text-[#9fe8ff]" : "opacity-60"}
+                >
+                  {tick === "sent" ? "✓" : "✓✓"}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Reactions sit on the bubble's lower edge, like little stickers. */}
         {message.reactions.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className={"relative z-[1] -mt-2 flex flex-wrap gap-1 px-2 " + (mine ? "justify-end" : "justify-start")}>
             {message.reactions.map((r) => (
               <button
                 key={r.emoji}
@@ -180,92 +326,16 @@ export default function MessageBubble({
                 disabled={busy}
                 aria-label={`${r.emoji} ${r.users.length}`}
                 className={
-                  "rounded-full px-2 py-0.5 text-xs " +
-                  (r.users.includes(meId) ? "bg-white/90 text-zinc-900 ring-1 ring-amber-400" : "bg-black/15 dark:bg-white/15")
+                  "rounded-full px-2 py-0.5 text-xs text-ink shadow-sm ring-1 " +
+                  (r.users.includes(meId) ? "bg-accent-soft ring-accent" : "bg-surface ring-line")
                 }
               >
-                {r.emoji} {r.users.length}
+                {r.emoji}
+                {r.users.length > 1 && <span className="ml-1 text-ink-2">{r.users.length}</span>}
               </button>
             ))}
           </div>
         )}
-
-        {showTray && (
-          <div className="mt-1 flex gap-1 rounded-full bg-white/90 px-2 py-1 text-base">
-            {REACTION_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                onClick={() => pickEmoji(emoji)}
-                disabled={busy}
-                aria-label={`React ${emoji}`}
-                className={"rounded-full px-1 hover:scale-125 " + (emoji === myReaction ? "bg-amber-200" : "")}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {error && (
-          <p role="alert" className="mt-1 text-xs font-medium text-red-200 dark:text-red-300">
-            {error}
-          </p>
-        )}
-
-        <div className="mt-0.5 flex items-center justify-end gap-2 text-[10px]">
-          {!deleted && !editing && !confirmDelete && (
-            <>
-              <button onClick={() => setShowTray((v) => !v)} className={action} aria-label="React">
-                {showTray ? "Close" : "React"}
-              </button>
-              <button onClick={onReply} className={action}>
-                Reply
-              </button>
-            </>
-          )}
-          {mine && !deleted && !editing && !confirmDelete && (
-            <>
-              {canEdit && (
-                <button
-                  onClick={() => {
-                    setDraft(message.content);
-                    setEditing(true);
-                  }}
-                  className={action}
-                >
-                  Edit
-                </button>
-              )}
-              <button onClick={() => setConfirmDelete(true)} className={action}>
-                Delete
-              </button>
-            </>
-          )}
-          {confirmDelete && (
-            <>
-              <button
-                onClick={() => void run(onDelete, () => setConfirmDelete(false))}
-                disabled={busy}
-                className={action + " font-semibold"}
-              >
-                Delete for everyone?
-              </button>
-              <button onClick={() => setConfirmDelete(false)} className={action}>
-                Cancel
-              </button>
-            </>
-          )}
-          {message.editedAt && !deleted && <span className="opacity-60">edited</span>}
-          <span className="opacity-60">{formatTime(message.createdAt)}</span>
-          {tick && (
-            <span
-              aria-label={tick === "sent" ? "Sent" : tick === "delivered" ? "Delivered" : "Read"}
-              className={tick === "read" ? "font-bold text-sky-300" : "opacity-60"}
-            >
-              {tick === "sent" ? "✓" : "✓✓"}
-            </span>
-          )}
-        </div>
       </div>
     </div>
   );

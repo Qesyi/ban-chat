@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
 import type { ConnectionStatus, Presence, Receipt } from "./useChat.ts";
+import Avatar from "./Avatar.tsx";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
@@ -19,6 +20,22 @@ function lastSeenText(iso: string): string {
   if (seen >= startOfToday) return `last seen today at ${time}`;
   if (seen.getTime() >= startOfToday.getTime() - dayMs) return `last seen yesterday at ${time}`;
   return `last seen ${seen.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
+}
+
+// Messages from the same person within this time join into one "run" (one name, one timestamp).
+const RUN_GAP_MS = 5 * 60 * 1000;
+
+const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
+
+// "Today" / "Yesterday" / "Wed, 25 Nov" for the little separators between days.
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (d >= startOfToday) return "Today";
+  if (d.getTime() >= startOfToday.getTime() - dayMs) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
 }
 
 // "Sam is typing…" / "Sam and Ana are typing…" / "3 people are typing…"
@@ -168,8 +185,8 @@ export default function ChatRoom({
       if (!el) return;
     }
     el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.add("ring-4", "ring-amber-400");
-    setTimeout(() => el.classList.remove("ring-4", "ring-amber-400"), 1500);
+    el.classList.add("ring-4", "ring-accent/50");
+    setTimeout(() => el.classList.remove("ring-4", "ring-accent/50"), 1500);
   };
 
   // A search result sent us here: scroll to that message once the room's messages are on screen.
@@ -224,98 +241,26 @@ export default function ChatRoom({
   // #general has everyone in it and nobody can leave it: no member panel there.
   const canSeeMembers = room.type === "group" && !room.isSystem;
 
+  // One line under the name: typing wins, then (DMs) online / last seen, then the about / description.
+  const subtitle: { text: string; tone: "live" | "quiet" | "typing" } | null =
+    typingNames.length > 0
+      ? { text: typingText(typingNames), tone: "typing" }
+      : room.type === "direct" && presence?.online
+        ? { text: "online", tone: "live" }
+        : room.type === "direct" && presence?.lastSeen
+          ? { text: lastSeenText(presence.lastSeen), tone: "quiet" }
+          : room.type === "direct" && room.otherAbout
+            ? { text: room.otherAbout, tone: "quiet" }
+            : room.type === "group" && room.description
+              ? { text: room.description, tone: "quiet" }
+              : null;
+
+  // On a phone the header only has room for icons; from "sm" up the words appear next to them.
+  const headerButton = "flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-sm font-medium text-accent hover:bg-fill";
+  const icon = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2 text-sm dark:border-zinc-800">
-        <div className="flex min-w-0 items-center gap-2">
-          <button onClick={onBack} aria-label="Back to chats" className="text-violet-600 md:hidden">
-            ←
-          </button>
-          <div className="min-w-0">
-            <span className="block truncate font-medium text-zinc-900 dark:text-zinc-100">{title}</span>
-            {/* Typing wins over everything; in a DM, online / last seen comes next. */}
-            {typingNames.length > 0 ? (
-              <span role="status" className="block truncate text-xs italic text-emerald-600">
-                {typingText(typingNames)}
-              </span>
-            ) : (
-              room.type === "direct" &&
-              presence &&
-              (presence.online ? (
-                <span className="block truncate text-xs text-emerald-600">online</span>
-              ) : (
-                presence.lastSeen && (
-                  <span className="block truncate text-xs text-zinc-500">{lastSeenText(presence.lastSeen)}</span>
-                )
-              ))
-            )}
-            {room.type === "direct" && room.otherAbout && (
-              <span className="block truncate text-xs text-zinc-500">{room.otherAbout}</span>
-            )}
-            {room.type === "group" && room.description && typingNames.length === 0 && (
-              <span className="block truncate text-xs text-zinc-500">{room.description}</span>
-            )}
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          {addedNote && <span className="text-xs text-emerald-600">{addedNote}</span>}
-          {canAdd && (
-            <button
-              onClick={() => {
-                setAdding((v) => !v);
-                setAddedNote(null);
-              }}
-              className="text-violet-600 hover:underline"
-            >
-              {adding ? "Cancel" : "+ Add person"}
-            </button>
-          )}
-          {room.type === "direct" &&
-            (confirmDeleteChat ? (
-              <span className="flex items-center gap-2 text-xs">
-                <button onClick={deleteChat} className="font-medium text-red-600 hover:underline">
-                  Delete for me?
-                </button>
-                <button onClick={() => setConfirmDeleteChat(false)} className="text-zinc-500 hover:underline">
-                  Cancel
-                </button>
-              </span>
-            ) : (
-              <button onClick={() => setConfirmDeleteChat(true)} className="text-violet-600 hover:underline">
-                Delete chat
-              </button>
-            ))}
-          {canSeeMembers && (
-            <button onClick={() => setShowMembers((v) => !v)} className="text-violet-600 hover:underline">
-              {showMembers ? "Hide info" : "Group info"}
-            </button>
-          )}
-          <span className={online ? "text-emerald-600" : "text-amber-600"}>
-            {online ? "● Connected" : "● Reconnecting…"}
-          </span>
-        </div>
-      </div>
-
-      {showMembers && canSeeMembers && (
-        <MembersPanel
-          room={room}
-          user={user}
-          loadMembers={loadMembers}
-          onRemove={onRemoveMember}
-          onEdit={onEditRoom}
-          onSetRole={onSetRole}
-          onTransfer={onTransfer}
-          onDelete={onDeleteRoom}
-          onLeave={onLeave}
-        />
-      )}
-
-      {adding && (
-        <div className="border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
-          <InlineForm placeholder="username to add" button="Add" onSubmit={addPerson} />
-        </div>
-      )}
-
+    <div className="flex min-h-0 flex-1 flex-col bg-surface">
       <div
         ref={scrollRef}
         onWheel={() => (userScrolling.current = true)}
@@ -324,78 +269,220 @@ export default function ChatRoom({
           // Scrolled to the top by the user: bring in the next page of history.
           if (userScrolling.current && e.currentTarget.scrollTop < 80 && hasMore && !loadingOlder) onLoadOlder();
         }}
-        className="flex-1 space-y-2 overflow-y-auto p-4"
+        className="min-h-0 flex-1 overflow-y-auto"
       >
-        {hasMore && (
-          <div className="text-center">
+        {/* Frosted header: it stays at the top while messages scroll (and blur) underneath. */}
+        <header className="glass sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <button
-              onClick={onLoadOlder}
-              disabled={loadingOlder}
-              className="rounded-full bg-zinc-100 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-200 disabled:opacity-60 dark:bg-zinc-800 dark:text-zinc-300"
+              onClick={onBack}
+              aria-label="Back to chats"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-accent hover:bg-fill md:hidden"
             >
-              {loadingOlder ? "Loading…" : "Load earlier messages"}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
             </button>
+            <Avatar name={title.replace(/^[#@]/, "")} size="md" />
+            <div className="min-w-0">
+              <h2 className="truncate text-[15px] font-semibold leading-tight text-ink">{title}</h2>
+              {subtitle && (
+                <p
+                  role={subtitle.tone === "typing" ? "status" : undefined}
+                  className={
+                    "truncate text-xs leading-tight " +
+                    (subtitle.tone === "typing" ? "italic text-accent" : subtitle.tone === "live" ? "text-ok" : "text-ink-2")
+                  }
+                >
+                  {subtitle.text}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {!online && (
+              <span className="rounded-full bg-fill px-2.5 py-1 text-xs font-medium text-ink-2">Reconnecting…</span>
+            )}
+            {addedNote && <span className="text-xs text-ok">{addedNote}</span>}
+            {canAdd && (
+              <button
+                onClick={() => {
+                  setAdding((v) => !v);
+                  setAddedNote(null);
+                }}
+                className={headerButton}
+                aria-label={adding ? "Cancel adding" : "Add person"}
+                title="Add person"
+              >
+                {adding ? (
+                  "Cancel"
+                ) : (
+                  <>
+                    <svg {...icon}>
+                      <path d="M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1" />
+                      <circle cx="8.5" cy="7" r="3.5" />
+                      <path d="M19 8v6M16 11h6" />
+                    </svg>
+                    <span className="hidden sm:inline">Add person</span>
+                  </>
+                )}
+              </button>
+            )}
+            {room.type === "direct" &&
+              (confirmDeleteChat ? (
+                <span className="flex items-center gap-1 text-sm">
+                  <button onClick={deleteChat} className="rounded-full px-3 py-1 font-medium text-danger hover:bg-fill">
+                    Delete for me?
+                  </button>
+                  <button onClick={() => setConfirmDeleteChat(false)} className="rounded-full px-3 py-1 text-ink-2 hover:bg-fill">
+                    Cancel
+                  </button>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setConfirmDeleteChat(true)}
+                  className={headerButton}
+                  aria-label="Delete chat"
+                  title="Delete chat"
+                >
+                  <svg {...icon}>
+                    <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                  </svg>
+                  <span className="hidden sm:inline">Delete chat</span>
+                </button>
+              ))}
+            {canSeeMembers && (
+              <button
+                onClick={() => setShowMembers((v) => !v)}
+                className={headerButton}
+                aria-label={showMembers ? "Hide group info" : "Group info"}
+                title="Group info"
+              >
+                <svg {...icon}>
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 11v5M12 8h.01" />
+                </svg>
+                <span className="hidden sm:inline">{showMembers ? "Hide info" : "Group info"}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {showMembers && canSeeMembers && (
+          <MembersPanel
+            room={room}
+            user={user}
+            loadMembers={loadMembers}
+            onRemove={onRemoveMember}
+            onEdit={onEditRoom}
+            onSetRole={onSetRole}
+            onTransfer={onTransfer}
+            onDelete={onDeleteRoom}
+            onLeave={onLeave}
+          />
+        )}
+
+        {adding && (
+          <div className="animate-fade border-b border-line px-4 py-2.5">
+            <InlineForm placeholder="username to add" button="Add" onSubmit={addPerson} />
           </div>
         )}
-        {messages.length === 0 && (
-          <p className="text-center text-sm text-zinc-500">No messages yet. Say hello!</p>
-        )}
-        {messages.map((m) => (
-          <MessageBubble
-            key={m.id}
-            message={m}
-            mine={m.userId === user.id}
-            tick={tickFor(m)}
-            showName={m.userId !== user.id && room.type === "group"}
-            meId={user.id}
-            myUsername={user.username}
-            quote={quoteFor(m)}
-            onJump={jumpTo}
-            onReply={() => setReplyingTo(m)}
-            onReact={(emoji) => onReact(m.id, emoji)}
-            onEdit={(content) => onEditMessage(m.id, content)}
-            onDelete={() => onDeleteMessage(m.id)}
-          />
-        ))}
-        <div ref={bottomRef} />
+
+        <div className="px-4 pb-4 pt-2">
+          {hasMore && (
+            <div className="py-2 text-center">
+              <button
+                onClick={onLoadOlder}
+                disabled={loadingOlder}
+                className="rounded-full bg-fill px-3.5 py-1 text-xs font-medium text-ink-2 hover:bg-fill-2 disabled:opacity-60"
+              >
+                {loadingOlder ? "Loading…" : "Load earlier messages"}
+              </button>
+            </div>
+          )}
+          {messages.length === 0 && <p className="py-10 text-center text-sm text-ink-2">No messages yet. Say hello!</p>}
+          {messages.map((m, i) => {
+            const prev = messages[i - 1];
+            const next = messages[i + 1];
+            const newDay = !prev || !sameDay(prev.createdAt, m.createdAt);
+            const startsGroup =
+              newDay ||
+              prev.userId !== m.userId ||
+              new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > RUN_GAP_MS;
+            const endsGroup =
+              !next ||
+              !sameDay(m.createdAt, next.createdAt) ||
+              next.userId !== m.userId ||
+              new Date(next.createdAt).getTime() - new Date(m.createdAt).getTime() > RUN_GAP_MS;
+            const mine = m.userId === user.id;
+            return (
+              <Fragment key={m.id}>
+                {newDay && (
+                  <p className="mb-1 mt-4 text-center text-[11px] font-medium uppercase tracking-wide text-ink-3">
+                    {dayLabel(m.createdAt)}
+                  </p>
+                )}
+                <MessageBubble
+                  message={m}
+                  mine={mine}
+                  tick={tickFor(m)}
+                  showName={!mine && room.type === "group" && startsGroup}
+                  startsGroup={startsGroup}
+                  endsGroup={endsGroup}
+                  meId={user.id}
+                  myUsername={user.username}
+                  quote={quoteFor(m)}
+                  onJump={jumpTo}
+                  onReply={() => setReplyingTo(m)}
+                  onReact={(emoji) => onReact(m.id, emoji)}
+                  onEdit={(content) => onEditMessage(m.id, content)}
+                  onDelete={() => onDeleteMessage(m.id)}
+                />
+              </Fragment>
+            );
+          })}
+          <div ref={bottomRef} />
+        </div>
       </div>
 
       {deleteChatError && (
-        <p role="alert" className="mx-4 mb-2 text-xs text-red-600">
+        <p role="alert" className="mx-4 mb-2 text-xs text-danger">
           {deleteChatError}
         </p>
       )}
 
       {notice && (
-        <div role="status" className="mx-4 mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <div role="status" className="mx-4 mb-2 rounded-xl bg-accent-soft px-3 py-2 text-sm text-ink">
           {notice}
         </div>
       )}
 
       {replyingTo && (
-        <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border-l-4 border-violet-500 bg-zinc-100 px-3 py-1 text-xs dark:bg-zinc-800">
+        <div className="animate-fade mx-3 mt-2 flex items-center justify-between gap-2 rounded-xl border-l-2 border-accent bg-fill px-3 py-1.5 text-xs">
           <span className="min-w-0">
-            <span className="block truncate font-semibold text-zinc-900 dark:text-zinc-100">
-              Replying to @{replyingTo.username}
-            </span>
-            <span className="block truncate text-zinc-500">
+            <span className="block truncate font-semibold text-accent">Replying to @{replyingTo.username}</span>
+            <span className="block truncate text-ink-2">
               {replyingTo.deletedAt ? "This message was deleted" : replyingTo.content}
             </span>
           </span>
-          <button onClick={() => setReplyingTo(null)} aria-label="Cancel reply" className="text-zinc-500 hover:underline">
+          <button
+            onClick={() => setReplyingTo(null)}
+            aria-label="Cancel reply"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-fill-2 text-ink-2"
+          >
             ✕
           </button>
         </div>
       )}
 
       {suggestions.length > 0 && (
-        <ul className="mx-3 mt-2 overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm shadow dark:border-zinc-700 dark:bg-zinc-800">
+        <ul className="animate-fade mx-3 mt-2 overflow-hidden rounded-xl border border-line bg-surface text-sm shadow-lg">
           {suggestions.map((name) => (
             <li key={name}>
               <button
                 type="button"
                 onClick={() => pickSuggestion(name)}
-                className="block w-full px-3 py-1.5 text-left text-zinc-900 hover:bg-violet-50 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                className="block w-full px-3 py-2 text-left text-ink hover:bg-fill"
               >
                 @{name}
               </button>
@@ -404,7 +491,7 @@ export default function ChatRoom({
         </ul>
       )}
 
-      <form onSubmit={submit} className="flex gap-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
+      <form onSubmit={submit} className="glass flex items-center gap-2 border-t border-line px-3 py-2.5">
         <input
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
@@ -417,16 +504,23 @@ export default function ChatRoom({
             }
           }}
           maxLength={MAX_LENGTH}
-          placeholder={online ? "Type a message" : "Reconnecting…"}
-          className="flex-1 rounded-full border border-zinc-300 bg-white px-4 py-2 text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+          placeholder={online ? "Message" : "Reconnecting…"}
+          aria-label="Message"
+          className="min-w-0 flex-1 rounded-full bg-fill px-4 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
         />
-        <button
-          type="submit"
-          disabled={!online || !draft.trim()}
-          className="rounded-full bg-violet-600 px-5 py-2 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
-        >
-          Send
-        </button>
+        {draft.trim() && (
+          <button
+            type="submit"
+            disabled={!online}
+            aria-label="Send"
+            className="animate-sheet flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 19V5" />
+              <path d="m5 12 7-7 7 7" />
+            </svg>
+          </button>
+        )}
       </form>
     </div>
   );
