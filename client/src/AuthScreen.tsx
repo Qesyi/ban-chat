@@ -3,7 +3,8 @@ import type { FormEvent } from "react";
 import { api, ApiError, type FieldIssue, type User } from "./api.ts";
 
 const inputClass =
-  "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-zinc-900 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/30 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100";
+  "w-full rounded-xl bg-fill px-3.5 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent";
+const labelClass = "block space-y-1.5 text-xs font-medium text-ink-2";
 
 export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -42,17 +43,24 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
   };
 
   return (
-    <div className="flex h-full items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-lg dark:bg-zinc-900"
-      >
-        <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-          {mode === "login" ? "Welcome back" : "Create your account"}
-        </h1>
+    <div className="flex h-full items-center justify-center bg-canvas p-4">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-3xl bg-surface p-7 shadow-xl ring-1 ring-line">
+        <div className="flex flex-col items-center gap-3 pb-1 text-center">
+          <div className="flex size-14 items-center justify-center rounded-2xl bg-accent text-on-accent shadow-md">
+            <svg viewBox="0 0 24 24" className="size-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12Z" />
+            </svg>
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">
+            {mode === "login" ? "Welcome back" : "Create your account"}
+          </h1>
+          <p className="text-sm text-ink-2">
+            {mode === "login" ? "Log in to keep chatting." : "It only takes a moment."}
+          </p>
+        </div>
 
         {mode === "register" && (
-          <label className="block space-y-1 text-sm text-zinc-600 dark:text-zinc-400">
+          <label className={labelClass}>
             Username
             <input
               className={inputClass}
@@ -64,7 +72,7 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
           </label>
         )}
 
-        <label className="block space-y-1 text-sm text-zinc-600 dark:text-zinc-400">
+        <label className={labelClass}>
           Email
           <input
             className={inputClass}
@@ -76,7 +84,7 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
           />
         </label>
 
-        <label className="block space-y-1 text-sm text-zinc-600 dark:text-zinc-400">
+        <label className={labelClass}>
           Password
           <input
             className={inputClass}
@@ -89,7 +97,7 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
         </label>
 
         {error && (
-          <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          <div role="alert" className="rounded-xl bg-fill p-3 text-sm text-danger">
             <p>{error}</p>
             {issues.length > 0 && (
               <ul className="mt-1 list-disc pl-5">
@@ -106,16 +114,12 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
         <button
           type="submit"
           disabled={busy}
-          className="w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-500 disabled:opacity-60"
+          className="w-full rounded-full bg-accent px-4 py-2.5 text-[15px] font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-60"
         >
           {busy ? "Please wait…" : mode === "login" ? "Log in" : "Sign up"}
         </button>
 
-        <button
-          type="button"
-          onClick={switchMode}
-          className="w-full text-sm text-violet-600 hover:underline dark:text-violet-400"
-        >
+        <button type="button" onClick={switchMode} className="w-full text-sm font-medium text-accent hover:underline">
           {mode === "login" ? "New here? Create an account" : "Already have an account? Log in"}
         </button>
       </form>

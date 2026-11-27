@@ -73,13 +73,6 @@
   --color-bubble-out: var(--bubble-out);
   --color-ok: var(--ok);
   --color-danger: var(--danger);
-
-  /* TEMPORARY BRIDGE: screens not redesigned yet still say "violet"; make that the new accent so
-     nothing looks half-finished. Removed once every screen uses the tokens above. */
-  --color-violet-50: var(--accent-soft);
-  --color-violet-400: var(--accent);
-  --color-violet-500: var(--accent-hover);
-  --color-violet-600: var(--accent);
 }
 
 html,

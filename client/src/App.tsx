@@ -24,7 +24,13 @@ export default function App() {
   const goAnonymous = useCallback(() => setSession({ status: "anonymous" }), []);
 
   if (session.status === "loading") {
-    return <p className="p-6 text-zinc-500">Loading…</p>;
+    return <div className="flex h-full items-center justify-center bg-canvas">
+        <span
+          role="status"
+          aria-label="Loading"
+          className="size-6 animate-spin rounded-full border-2 border-line border-t-accent"
+        />
+      </div>;
   }
   if (session.status === "anonymous") {
     return <AuthScreen onAuthenticated={(user) => setSession({ status: "authenticated", user })} />;
