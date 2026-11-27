@@ -6,6 +6,7 @@ import type { ConnectionStatus, Presence, Receipt } from "./useChat.ts";
 import Avatar from "./Avatar.tsx";
 import InlineForm from "./InlineForm.tsx";
 import MembersPanel from "./MembersPanel.tsx";
+import Sheet from "./Sheet.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
 
 const MAX_LENGTH = 2000; // same limit as the server
@@ -353,34 +354,20 @@ export default function ChatRoom({
               ))}
             {canSeeMembers && (
               <button
-                onClick={() => setShowMembers((v) => !v)}
+                onClick={() => setShowMembers(true)}
                 className={headerButton}
-                aria-label={showMembers ? "Hide group info" : "Group info"}
+                aria-label="Group info"
                 title="Group info"
               >
                 <svg {...icon}>
                   <circle cx="12" cy="12" r="9" />
                   <path d="M12 11v5M12 8h.01" />
                 </svg>
-                <span className="hidden sm:inline">{showMembers ? "Hide info" : "Group info"}</span>
+                <span className="hidden sm:inline">Group info</span>
               </button>
             )}
           </div>
         </header>
-
-        {showMembers && canSeeMembers && (
-          <MembersPanel
-            room={room}
-            user={user}
-            loadMembers={loadMembers}
-            onRemove={onRemoveMember}
-            onEdit={onEditRoom}
-            onSetRole={onSetRole}
-            onTransfer={onTransfer}
-            onDelete={onDeleteRoom}
-            onLeave={onLeave}
-          />
-        )}
 
         {adding && (
           <div className="animate-fade border-b border-line px-4 py-2.5">
@@ -522,6 +509,22 @@ export default function ChatRoom({
           </button>
         )}
       </form>
+
+      {showMembers && canSeeMembers && (
+        <Sheet title="Group info" onClose={() => setShowMembers(false)}>
+          <MembersPanel
+            room={room}
+            user={user}
+            loadMembers={loadMembers}
+            onRemove={onRemoveMember}
+            onEdit={onEditRoom}
+            onSetRole={onSetRole}
+            onTransfer={onTransfer}
+            onDelete={onDeleteRoom}
+            onLeave={onLeave}
+          />
+        </Sheet>
+      )}
     </div>
   );
 }

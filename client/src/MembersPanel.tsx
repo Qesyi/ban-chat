@@ -3,7 +3,10 @@ import type { FormEvent } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
 
-const link = "text-xs hover:underline disabled:opacity-50";
+// Small text actions inside a member row.
+const act = "text-xs font-medium hover:underline disabled:opacity-50";
+const field =
+  "w-full rounded-xl bg-fill px-3 py-2 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent";
 
 export default function MembersPanel({
   room,
@@ -88,188 +91,228 @@ export default function MembersPanel({
   const nameMatches = typedName.trim().toLowerCase() === (room.name ?? "").toLowerCase();
 
   return (
-    <div className="max-h-72 overflow-y-auto border-b border-zinc-200 px-4 py-3 text-sm dark:border-zinc-800">
-      {error && (
-        <p role="alert" className="mb-2 text-xs text-red-600">
-          {error}
-        </p>
-      )}
-
-      {room.canManage &&
-        (editing ? (
-          <form onSubmit={saveEdit} className="mb-3 space-y-2">
-            <input
-              value={nameDraft}
-              onChange={(e) => setNameDraft(e.target.value)}
-              maxLength={32}
-              aria-label="Group name"
-              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-            />
-            <textarea
-              value={descDraft}
-              onChange={(e) => setDescDraft(e.target.value)}
-              maxLength={200}
-              rows={2}
-              placeholder="Group description (optional)"
-              aria-label="Group description"
-              className="w-full resize-none rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-            />
-            <div className="flex items-center gap-3">
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-lg bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
-              >
-                Save
-              </button>
-              <button type="button" onClick={() => setEditing(false)} className={link + " text-zinc-500"}>
-                Cancel
-              </button>
-              <span className="ml-auto text-xs text-zinc-500">{descDraft.length}/200</span>
-            </div>
-          </form>
-        ) : (
+    <div className="text-sm">
+      {/* Who this group is. */}
+      <div className="flex flex-col items-center gap-0.5 pb-4 text-center">
+        <Avatar name={room.name ?? "group"} size="lg" />
+        <p className="mt-2 text-xl font-semibold tracking-tight text-ink">#{room.name}</p>
+        {room.description && <p className="text-sm text-ink-2">{room.description}</p>}
+        {members && (
+          <p className="text-xs text-ink-3">
+            {members.length} {members.length === 1 ? "member" : "members"}
+          </p>
+        )}
+        {room.canManage && !editing && (
           <button
             onClick={() => {
               setNameDraft(room.name ?? "");
               setDescDraft(room.description ?? "");
               setEditing(true);
             }}
-            className={link + " mb-3 text-violet-600"}
+            className="mt-2 rounded-full bg-fill px-3.5 py-1.5 text-xs font-semibold text-accent hover:bg-fill-2"
           >
             Edit name &amp; description
           </button>
-        ))}
+        )}
+      </div>
 
-      {members === null && !error && <p className="text-zinc-500">Loading…</p>}
-      <ul className="space-y-2">
-        {members?.map((m) => {
-          const isMe = m.id === user.id;
-          // Owner may remove anyone; an admin only regular members. (The server enforces this too.)
-          const canRemove = !isMe && (isOwner || (room.canManage && m.role === "member"));
-          return (
-            <li key={m.id} className="flex items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-2">
-                <Avatar name={m.username} size="sm" />
-                <span className="min-w-0">
-                  <span className="block truncate text-zinc-900 dark:text-zinc-100">
-                    @{m.username}
-                    {m.role === "owner" && <span className="ml-2 text-xs text-zinc-500">owner</span>}
-                    {m.role === "admin" && <span className="ml-2 text-xs text-violet-600">admin</span>}
-                    {isMe && <span className="ml-2 text-xs text-zinc-500">you</span>}
+      {error && (
+        <p role="alert" className="mb-3 rounded-xl bg-fill px-3 py-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
+
+      {room.canManage && editing && (
+        <form onSubmit={saveEdit} className="mb-4 space-y-2">
+          <input
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            maxLength={32}
+            aria-label="Group name"
+            className={field}
+          />
+          <textarea
+            value={descDraft}
+            onChange={(e) => setDescDraft(e.target.value)}
+            maxLength={200}
+            rows={2}
+            placeholder="Group description (optional)"
+            aria-label="Group description"
+            className={field + " resize-none"}
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-full bg-accent px-4 py-1.5 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-40"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="rounded-full px-3 py-1.5 text-sm text-ink-2 hover:bg-fill"
+            >
+              Cancel
+            </button>
+            <span className="ml-auto text-xs text-ink-3">{descDraft.length}/200</span>
+          </div>
+        </form>
+      )}
+
+      {/* Members: one rounded card, hairlines between rows. */}
+      {members === null && !error && <p className="py-2 text-center text-ink-2">Loading…</p>}
+      {members && (
+        <ul className="divide-y divide-line overflow-hidden rounded-2xl bg-fill">
+          {members.map((m) => {
+            const isMe = m.id === user.id;
+            // Owner may remove anyone; an admin only regular members. (The server enforces this too.)
+            const canRemove = !isMe && (isOwner || (room.canManage && m.role === "member"));
+            const hasActions = (isOwner && !isMe) || canRemove;
+            return (
+              <li key={m.id} className="px-3 py-2.5">
+                <div className="flex items-center gap-3">
+                  <Avatar name={m.username} size="md" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-ink">@{m.username}</span>
+                      {m.role === "owner" && (
+                        <span className="shrink-0 rounded-full bg-fill-2 px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                          owner
+                        </span>
+                      )}
+                      {m.role === "admin" && (
+                        <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent">
+                          admin
+                        </span>
+                      )}
+                      {isMe && <span className="shrink-0 text-[11px] text-ink-3">you</span>}
+                    </span>
+                    {m.about && <span className="block truncate text-xs text-ink-2">{m.about}</span>}
                   </span>
-                  {m.about && <span className="block truncate text-xs text-zinc-500">{m.about}</span>}
-                </span>
-              </span>
-              <span className="flex shrink-0 items-center gap-3">
-                {isOwner && !isMe && confirmTransfer === m.id ? (
-                  <>
-                    <button
-                      onClick={() => run(() => onTransfer(m.id))}
-                      disabled={busy}
-                      className={link + " font-medium text-red-600"}
-                    >
-                      Hand over?
-                    </button>
-                    <button onClick={() => setConfirmTransfer(null)} className={link + " text-zinc-500"}>
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {isOwner && !isMe && (
+                </div>
+
+                {hasActions && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 pl-12">
+                    {isOwner && !isMe && confirmTransfer === m.id ? (
                       <>
                         <button
-                          onClick={() => run(() => onSetRole(m.id, m.role === "admin" ? "member" : "admin"))}
+                          onClick={() => run(() => onTransfer(m.id))}
                           disabled={busy}
-                          className={link + " text-violet-600"}
+                          className={act + " text-danger"}
                         >
-                          {m.role === "admin" ? "Remove admin" : "Make admin"}
+                          Hand the group over?
                         </button>
-                        <button onClick={() => setConfirmTransfer(m.id)} className={link + " text-violet-600"}>
-                          Make owner
+                        <button onClick={() => setConfirmTransfer(null)} className={act + " text-ink-2"}>
+                          Cancel
                         </button>
                       </>
+                    ) : (
+                      <>
+                        {isOwner && !isMe && (
+                          <>
+                            <button
+                              onClick={() => run(() => onSetRole(m.id, m.role === "admin" ? "member" : "admin"))}
+                              disabled={busy}
+                              className={act + " text-accent"}
+                            >
+                              {m.role === "admin" ? "Remove admin" : "Make admin"}
+                            </button>
+                            <button onClick={() => setConfirmTransfer(m.id)} className={act + " text-accent"}>
+                              Make owner
+                            </button>
+                          </>
+                        )}
+                        {canRemove && (
+                          <button
+                            onClick={() => run(() => onRemove(m.id))}
+                            disabled={busy}
+                            className={act + " text-danger"}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </>
                     )}
-                    {canRemove && (
-                      <button
-                        onClick={() => run(() => onRemove(m.id))}
-                        disabled={busy}
-                        className={link + " text-red-600"}
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </>
+                  </div>
                 )}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
-      {isOwner ? (
-        <div className="mt-3 space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-          <p className="text-xs text-zinc-500">
-            To leave, first hand the group to someone else ("Make owner"), or delete it.
-          </p>
-          {confirmDelete ? (
-            <div className="space-y-2">
-              <p className="text-xs text-red-600">
-                This deletes the group and ALL its messages for everyone. It cannot be undone. Type{" "}
-                <b>{room.name}</b> to confirm.
-              </p>
-              <div className="flex items-center gap-2">
+      {/* Leave / delete. */}
+      <div className="mt-4 space-y-2">
+        {isOwner ? (
+          <>
+            <p className="px-1 text-xs text-ink-2">
+              To leave, first hand the group to someone else ("Make owner"), or delete it.
+            </p>
+            {confirmDelete ? (
+              <div className="space-y-2 rounded-2xl bg-fill p-3">
+                <p className="text-xs text-danger">
+                  This deletes the group and ALL its messages for everyone. It cannot be undone. Type{" "}
+                  <b>{room.name}</b> to confirm.
+                </p>
                 <input
                   value={typedName}
                   onChange={(e) => setTypedName(e.target.value)}
                   aria-label="Type the group name to confirm"
-                  className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-1 text-zinc-900 outline-none focus:border-red-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  className={field + " bg-surface"}
                 />
-                <button
-                  onClick={() => run(onDelete, { reload: false })}
-                  disabled={busy || !nameMatches}
-                  className="rounded-lg bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                >
-                  Delete forever
-                </button>
-                <button
-                  onClick={() => {
-                    setConfirmDelete(false);
-                    setTypedName("");
-                  }}
-                  className={link + " text-zinc-500"}
-                >
-                  Cancel
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => run(onDelete, { reload: false })}
+                    disabled={busy || !nameMatches}
+                    className="rounded-full bg-danger px-4 py-1.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                  >
+                    Delete forever
+                  </button>
+                  <button
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      setTypedName("");
+                    }}
+                    className="rounded-full px-3 py-1.5 text-sm text-ink-2 hover:bg-fill-2"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
-            </div>
-          ) : (
-            <button onClick={() => setConfirmDelete(true)} className={link + " text-red-600"}>
-              Delete group
+            ) : (
+              <button
+                onClick={() => setConfirmDelete(true)}
+                className="w-full rounded-2xl bg-fill py-3 text-[15px] font-semibold text-danger hover:bg-fill-2"
+              >
+                Delete group
+              </button>
+            )}
+          </>
+        ) : confirmLeave ? (
+          <div className="flex items-center gap-2 rounded-2xl bg-fill p-3">
+            <button
+              onClick={async () => {
+                if (!(await run(onLeave, { reload: false }))) setConfirmLeave(false);
+              }}
+              disabled={busy}
+              className="rounded-full bg-danger px-4 py-1.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+            >
+              Really leave?
             </button>
-          )}
-        </div>
-      ) : confirmLeave ? (
-        <div className="mt-3 flex items-center gap-3 text-xs">
+            <button onClick={() => setConfirmLeave(false)} className="rounded-full px-3 py-1.5 text-sm text-ink-2 hover:bg-fill-2">
+              Cancel
+            </button>
+          </div>
+        ) : (
           <button
-            onClick={async () => {
-              if (!(await run(onLeave, { reload: false }))) setConfirmLeave(false);
-            }}
-            disabled={busy}
-            className="font-medium text-red-600 hover:underline disabled:opacity-50"
+            onClick={() => setConfirmLeave(true)}
+            className="w-full rounded-2xl bg-fill py-3 text-[15px] font-semibold text-danger hover:bg-fill-2"
           >
-            Really leave?
+            Leave group
           </button>
-          <button onClick={() => setConfirmLeave(false)} className="text-zinc-500 hover:underline">
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <button onClick={() => setConfirmLeave(true)} className="mt-3 text-xs text-red-600 hover:underline">
-          Leave group
-        </button>
-      )}
+        )}
+      </div>
     </div>
   );
 }
