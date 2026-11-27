@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { roomLabel, type Person, type Room, type SearchResult, type User } from "./api.ts";
+import type { ReactNode } from "react";
+import { roomLabel, type Person, type Room, type SearchResult } from "./api.ts";
 import Avatar from "./Avatar.tsx";
+import BottomNav, { type Tab } from "./BottomNav.tsx";
 import SwipeRow from "./SwipeRow.tsx";
 import type { Presence } from "./useChat.ts";
 
@@ -41,7 +43,6 @@ const iconButton =
   "flex h-9 w-9 items-center justify-center rounded-full text-accent hover:bg-fill active:bg-fill-2";
 
 export default function Sidebar({
-  user,
   rooms,
   previews,
   activeId,
@@ -54,10 +55,12 @@ export default function Sidebar({
   onSearchPeople,
   onOpenPerson,
   onOpenResult,
-  onOpenProfile,
+  tab,
+  onTab,
+  totalUnread,
+  profile,
   className,
 }: {
-  user: User;
   rooms: Room[];
   previews: Record<string, Preview | null>;
   activeId: string | null;
@@ -70,7 +73,10 @@ export default function Sidebar({
   onSearchPeople: (q: string) => Promise<Person[]>;
   onOpenPerson: (username: string) => Promise<void>; // open (or start) a chat with this person
   onOpenResult: (result: SearchResult) => void;
-  onOpenProfile: () => void;
+  tab: Tab; // which bottom tab is showing: the chat list or my profile
+  onTab: (tab: Tab) => void;
+  totalUnread: number; // the badge on the Chats tab
+  profile: ReactNode; // the profile page (shown when the Profile tab is selected)
   className: string;
 }) {
   const [query, setQuery] = useState("");
@@ -151,34 +157,28 @@ export default function Sidebar({
   return (
     <aside
       className={
-        "min-h-0 w-full shrink-0 flex-col border-line bg-surface md:w-[22rem] md:border-r " + className
+        "relative min-h-0 w-full shrink-0 flex-col border-line bg-surface md:w-[22rem] md:border-r " + className
       }
     >
-      {/* Frosted header: large title + actions + search pill. */}
+      {tab === "profile" ? (
+        <>
+          <div className="glass sticky top-0 z-10 px-4 pb-3 pt-4">
+            <h1 className="text-[28px] font-bold leading-9 tracking-tight text-ink">Profile</h1>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 pt-2">{profile}</div>
+        </>
+      ) : (
+        <>
+      {/* Frosted header: large title + "+" + search pill. */}
       <div className="glass sticky top-0 z-10 px-4 pb-3 pt-4">
         <div className="flex items-center justify-between">
           <h1 className="text-[28px] font-bold leading-9 tracking-tight text-ink">Chats</h1>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={onNewChat}
-              aria-label="New chat"
-              title="New chat"
-              className={iconButton}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-              </svg>
-            </button>
-            <button
-              onClick={onOpenProfile}
-              aria-label="Your profile"
-              title={`@${user.username}`}
-              className="rounded-full p-0.5 hover:bg-fill"
-            >
-              <Avatar name={user.username} size="sm" />
-            </button>
-          </div>
+          <button onClick={onNewChat} aria-label="New chat" title="New chat" className={iconButton}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+          </button>
         </div>
 
         <div className="relative mt-3">
@@ -218,7 +218,7 @@ export default function Sidebar({
       </div>
 
       {query ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 text-sm">
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-28 text-sm">
           {matchingChats.length > 0 && (
             <>
               <p className={sectionTitle}>Chats</p>
@@ -308,7 +308,7 @@ export default function Sidebar({
           {nothingFound && <p className="p-4 text-xs text-ink-2">No chats, people or messages found.</p>}
         </div>
       ) : (
-        <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+        <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-28">
           {rooms.map((room) => {
             const count = unread[room.id] ?? 0;
             const active = room.id === activeId;
@@ -390,6 +390,10 @@ export default function Sidebar({
           })}
         </ul>
       )}
+        </>
+      )}
+
+      <BottomNav tab={tab} onTab={onTab} unread={totalUnread} />
     </aside>
   );
 }

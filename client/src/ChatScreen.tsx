@@ -3,8 +3,8 @@ import { api, ApiError, roomLabel, type Room, type SearchResult, type User } fro
 import ChatRoom from "./ChatRoom.tsx";
 import ContactSheet from "./ContactSheet.tsx";
 import NewChatSheet from "./NewChatSheet.tsx";
+import type { Tab } from "./BottomNav.tsx";
 import ProfilePanel from "./ProfilePanel.tsx";
-import Sheet from "./Sheet.tsx";
 import Sidebar, { type Preview } from "./Sidebar.tsx";
 import { useChat } from "./useChat.ts";
 
@@ -24,7 +24,7 @@ export default function ChatScreen({
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [showProfile, setShowProfile] = useState(false);
+  const [tab, setTab] = useState<Tab>("chats"); // the bottom tab bar: chat list or my profile
   const [showNew, setShowNew] = useState(false);
   // Whose contact card is open (tap a name anywhere).
   const [contact, setContact] = useState<{ id: string; username: string } | null>(null);
@@ -255,7 +255,6 @@ export default function ChatScreen({
           {/* Phones show EITHER the list OR the chat; wider screens show both. */}
           <Sidebar
             className={activeRoom ? "hidden md:flex" : "flex"}
-            user={user}
             rooms={sortedRooms}
             previews={previews}
             activeId={activeId}
@@ -268,7 +267,10 @@ export default function ChatScreen({
             onOpenPerson={openDm}
             onSearch={search}
             onOpenResult={openResult}
-            onOpenProfile={() => setShowProfile(true)}
+            tab={tab}
+            onTab={setTab}
+            totalUnread={totalUnread}
+            profile={<ProfilePanel user={user} onSave={saveAbout} onSavePresence={savePresence} onLogout={logout} />}
           />
           {activeRoom ? (
             // key = room id: switching rooms starts with a fresh draft box
@@ -381,11 +383,6 @@ export default function ChatScreen({
         />
       )}
 
-      {showProfile && (
-        <Sheet title="Profile" onClose={() => setShowProfile(false)}>
-          <ProfilePanel user={user} onSave={saveAbout} onSavePresence={savePresence} onLogout={logout} />
-        </Sheet>
-      )}
     </div>
   );
 }
