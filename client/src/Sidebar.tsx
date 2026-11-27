@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { roomLabel, type Person, type Room, type SearchResult, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
+import SwipeRow from "./SwipeRow.tsx";
+import type { Presence } from "./useChat.ts";
 
 // What the sidebar shows under a chat's name. Worked out by the screen (it knows the live messages).
 export type Preview = { text: string; at: string; deleted: boolean };
@@ -44,7 +46,9 @@ export default function Sidebar({
   previews,
   activeId,
   unread,
+  presence,
   onSelect,
+  onDeleteChat,
   onNewChat,
   onSearch,
   onSearchPeople,
@@ -58,7 +62,9 @@ export default function Sidebar({
   previews: Record<string, Preview | null>;
   activeId: string | null;
   unread: Record<string, number>;
+  presence: Record<string, Presence>; // who is online (empty when I hide my own status)
   onSelect: (roomId: string) => void;
+  onDeleteChat: (roomId: string) => Promise<void>; // the swipe action on a DM row
   onNewChat: () => void;
   onSearch: (q: string) => Promise<SearchResult[]>;
   onSearchPeople: (q: string) => Promise<Person[]>;
@@ -68,6 +74,7 @@ export default function Sidebar({
   className: string;
 }) {
   const [query, setQuery] = useState("");
+  const [swipeOpenId, setSwipeOpenId] = useState<string | null>(null); // the one row swiped open
   // The answer remembers WHICH query it is for, so a slow old answer can never be shown for a newer query.
   const [answer, setAnswer] = useState<{ q: string; hits: SearchResult[]; failed: boolean } | null>(null);
   const q = query.trim();
@@ -109,6 +116,7 @@ export default function Sidebar({
   const currentPeople = wantsPeople && peopleAnswer?.q === q ? peopleAnswer : null;
 
   // Chats: my own conversations whose name matches (instant, no server needed).
+  const isOnline = (room: Room) => room.otherUserId !== null && presence[room.otherUserId]?.online === true;
   const lowered = q.toLowerCase();
   const matchingChats = q ? rooms.filter((r) => roomLabel(r).replace(/^[#@]/, "").toLowerCase().includes(lowered)) : [];
   // Someone I already have a DM with shows up under Chats, so leave them out of People.
@@ -226,7 +234,12 @@ export default function Sidebar({
                         }}
                         className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-fill"
                       >
-                        <Avatar name={label.replace(/^[#@]/, "")} size="md" />
+                        <Avatar
+                          name={label.replace(/^[#@]/, "")}
+                          size="md"
+                          members={room.memberNames}
+                          online={isOnline(room)}
+                        />
                         <span className="truncate text-[15px] font-medium text-ink">{label}</span>
                       </button>
                     </li>
@@ -301,14 +314,7 @@ export default function Sidebar({
             const active = room.id === activeId;
             const label = roomLabel(room);
             const preview = previews[room.id];
-            return (
-              <li
-                key={room.id}
-                ref={(el) => {
-                  if (el) rowNodes.current.set(room.id, el);
-                  else rowNodes.current.delete(room.id);
-                }}
-              >
+            const rowButton = (
                 <button
                   onClick={() => onSelect(room.id)}
                   aria-current={active ? "true" : undefined}
@@ -317,7 +323,7 @@ export default function Sidebar({
                     (active ? "bg-accent-soft" : "hover:bg-fill")
                   }
                 >
-                  <Avatar name={label.replace(/^[#@]/, "")} size="row" />
+                  <Avatar name={label.replace(/^[#@]/, "")} size="row" members={room.memberNames} online={isOnline(room)} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1">
@@ -354,6 +360,31 @@ export default function Sidebar({
                     </span>
                   </span>
                 </button>
+            );
+            return (
+              <li
+                key={room.id}
+                ref={(el) => {
+                  if (el) rowNodes.current.set(room.id, el);
+                  else rowNodes.current.delete(room.id);
+                }}
+              >
+                {room.type === "direct" ? (
+                  // Swipe a DM left (phone) to delete it from my list, like the Messages app.
+                  <SwipeRow
+                    actionLabel="Delete"
+                    open={swipeOpenId === room.id}
+                    onOpenChange={(open) => setSwipeOpenId(open ? room.id : null)}
+                    onAction={() => {
+                      setSwipeOpenId(null);
+                      onDeleteChat(room.id).catch(() => undefined); // errors already show as a notice
+                    }}
+                  >
+                    {rowButton}
+                  </SwipeRow>
+                ) : (
+                  rowButton
+                )}
               </li>
             );
           })}

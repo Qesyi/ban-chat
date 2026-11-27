@@ -102,6 +102,15 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
         otherDeliveredUpTo: other.lastDeliveredId,
         otherReadUpTo: other.lastReadId,
         isSystem: rooms.isSystem,
+        // Groups only: the first few members' usernames (oldest members first), for the avatar
+        // collage in the chat list. Never emails, never more than 4, so a huge group stays cheap.
+        memberNames: sql<string[]>`case when ${rooms.type} = 'group' and not ${rooms.isSystem} then array(
+          select ${users.username} from ${roomMembers} as gm
+          inner join ${users} on ${users.id} = gm.user_id
+          where gm.room_id = ${rooms.id}
+          order by gm.joined_at, ${users.username}
+          limit 4
+        )::text[] else '{}'::text[] end`,
         // These only decide which buttons the screen shows. (The server still checks on every
         // request; this is just so we don't show a button that always fails.)
         isOwner: sql<boolean>`coalesce(${rooms.ownerId} = ${me}, false)`,

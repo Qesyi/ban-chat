@@ -319,7 +319,7 @@ export default function ChatRoom({
         : null;
   const headerBody = (
     <>
-      <Avatar name={title.replace(/^[#@]/, "")} size="md" />
+      <Avatar name={title.replace(/^[#@]/, "")} size="md" members={room.memberNames} online={presence?.online === true} />
       <div className="min-w-0 flex-1">
         <h2 className="truncate text-[15px] font-semibold leading-tight text-ink">{title}</h2>
         {subtitle && (

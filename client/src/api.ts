@@ -14,6 +14,8 @@ export type Room = {
   otherUserId: string | null;
   otherOnline: boolean | null;
   otherLastSeen: string | null; // ISO date
+  // Groups only: the first few members' usernames (for the avatar collage); empty for DMs and #general.
+  memberNames: string[];
   // The optional blurb under a group's name.
   description: string | null;
   // Owner = holds the master key. canManage = owner OR admin (may add/remove people, edit the group).

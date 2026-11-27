@@ -77,6 +77,13 @@ export default function MessageBubble({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [menu, setMenu] = useState<{ top: number; left: number } | null>(null); // the open actions menu
   const bubbleRef = useRef<HTMLDivElement>(null);
+
+  // Swipe a bubble to the right (touch screens) to reply, like WhatsApp / iMessage. The bubble
+  // follows the finger a little, a reply arrow fades in, and letting go past SWIPE_TRIGGER replies.
+  const [swipeX, setSwipeX] = useState(0);
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const swipeLocked = useRef(false);
+  const justSwiped = useRef(false); // swallow the click that may follow a swipe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -149,19 +156,82 @@ export default function MessageBubble({
     setMenu({ top, left });
   };
   const showMeta = endsGroup || (message.editedAt && !deleted);
+  const SWIPE_TRIGGER = 44;
   // 1 to 3 emoji and nothing else: big, no bubble.
   const jumbo = !deleted && !editing && !quote && isEmojiOnly(message.content);
 
   return (
     <div
       className={
-        "flex flex-col " +
+        "relative flex flex-col " +
         (mine ? "items-end " : "items-start ") +
         (startsGroup ? "mt-3 " : "mt-0.5 ") +
         (message.reactions.length > 0 ? "mb-2.5" : "")
       }
     >
-      <div className="group relative max-w-[min(78%,34rem)]">
+      {/* The reply arrow that fades in behind the bubble while swiping. */}
+      {swipeX > 0 && (
+        <svg
+          className="absolute left-3 top-1/2 -translate-y-1/2 text-accent"
+          style={{ opacity: Math.min(1, swipeX / SWIPE_TRIGGER), transform: `translateY(-50%) scale(${0.6 + Math.min(0.4, swipeX / 110)})` }}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9 14 4 9l5-5" />
+          <path d="M4 9h10a6 6 0 0 1 6 6v3" />
+        </svg>
+      )}
+
+      <div
+        className="group relative max-w-[min(78%,34rem)] touch-pan-y"
+        style={{ transform: swipeX ? `translateX(${swipeX}px)` : undefined, transition: swipeX ? "none" : "transform 200ms ease-out" }}
+        onPointerDown={(e) => {
+          justSwiped.current = false;
+          if (e.pointerType !== "touch" || !canAct) return;
+          swipeStart.current = { x: e.clientX, y: e.clientY };
+          swipeLocked.current = false;
+        }}
+        onPointerMove={(e) => {
+          const st = swipeStart.current;
+          if (!st) return;
+          const dx = e.clientX - st.x;
+          const dy = e.clientY - st.y;
+          if (!swipeLocked.current) {
+            if (dx > 10 && dx > Math.abs(dy)) {
+              swipeLocked.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } else if (Math.abs(dy) > 10 || dx < -10) {
+              swipeStart.current = null; // a scroll, or the wrong direction
+              return;
+            }
+          }
+          if (swipeLocked.current) setSwipeX(Math.min(80, dx * 0.7));
+        }}
+        onPointerUp={() => {
+          if (swipeLocked.current) {
+            justSwiped.current = true;
+            if (swipeX >= SWIPE_TRIGGER) {
+              navigator.vibrate?.(10);
+              onReply();
+            }
+          }
+          swipeLocked.current = false;
+          swipeStart.current = null;
+          setSwipeX(0);
+        }}
+        onPointerCancel={() => {
+          swipeLocked.current = false;
+          swipeStart.current = null;
+          setSwipeX(0);
+        }}
+      >
         {/* A small chevron beside the bubble on hover (desktop). On a phone just tap the bubble. */}
         {canAct && (
           <button
@@ -184,6 +254,10 @@ export default function MessageBubble({
           ref={bubbleRef}
           onClick={() => {
             // Tapping opens the menu, but not when the person was just selecting text to copy by hand.
+            if (justSwiped.current) {
+              justSwiped.current = false;
+              return;
+            }
             if (canAct && !window.getSelection()?.toString()) openMenu();
           }}
           onContextMenu={(e) => {

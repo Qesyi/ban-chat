@@ -62,7 +62,7 @@ export default function ContactSheet({
   return (
     <Sheet title="Contact info" onClose={onClose}>
       <div className="flex flex-col items-center gap-0.5 pb-4 text-center">
-        <Avatar name={person.username} size="lg" />
+        <Avatar name={person.username} size="lg" online={presence?.online === true} />
         <p className="mt-2 text-xl font-semibold tracking-tight text-ink">@{person.username}</p>
         {status && <p className={"text-xs " + (presence?.online ? "text-ok" : "text-ink-2")}>{status}</p>}
         {about && <p className="mt-1 max-w-xs text-sm text-ink-2">{about}</p>}

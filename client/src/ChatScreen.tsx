@@ -149,6 +149,13 @@ export default function ChatScreen({
 
   const search = useCallback((q: string) => guard(() => api.search(q)), [guard]);
 
+  // "Delete chat" for a DM (from the contact card or by swiping its row): hidden from MY list only.
+  const deleteChat = async (roomId: string) => {
+    await guard(() => api.hideRoom(roomId));
+    forgetRoom(roomId); // don't wait for the note
+    await guard(refreshRooms); // it is gone from the list: back to the chat list
+  };
+
   const loadProfile = useCallback((userId: string) => guard(() => api.profile(userId)), [guard]);
 
   const people = useCallback((q: string) => guard(() => api.people(q)), [guard]);
@@ -253,7 +260,9 @@ export default function ChatScreen({
             previews={previews}
             activeId={activeId}
             unread={unread}
+            presence={user.showPresence ? presence : {}}
             onSelect={openRoom}
+            onDeleteChat={deleteChat}
             onNewChat={() => setShowNew(true)}
             onSearchPeople={people}
             onOpenPerson={openDm}
@@ -367,11 +376,7 @@ export default function ChatScreen({
           loadProfile={loadProfile}
           onMessage={openDm}
           onOpenGroup={openRoom}
-          onDeleteChat={async (roomId) => {
-            await guard(() => api.hideRoom(roomId));
-            forgetRoom(roomId); // don't wait for the note
-            await guard(refreshRooms); // it is gone from the list: back to the chat list
-          }}
+          onDeleteChat={deleteChat}
           onClose={() => setContact(null)}
         />
       )}

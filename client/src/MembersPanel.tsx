@@ -140,7 +140,7 @@ export default function MembersPanel({
     <div className="text-sm">
       {/* Who this group is. */}
       <div className="flex flex-col items-center gap-0.5 pb-4 text-center">
-        <Avatar name={room.name ?? "group"} size="lg" />
+        <Avatar name={room.name ?? "group"} size="lg" members={room.memberNames} />
         <p className="mt-2 text-xl font-semibold tracking-tight text-ink">#{room.name}</p>
         {room.description && <p className="text-sm text-ink-2">{room.description}</p>}
         {members && (

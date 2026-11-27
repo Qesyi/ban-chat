@@ -20,6 +20,8 @@ async function register(name: string, exactUsername?: string) {
     url: "/auth/register",
     payload: { username, email: `${name}_${run}${TEST_DOMAIN}`, password: "correcthorse1" },
   });
+  // If signing up fails, say WHY (status + the server's answer) instead of a vague crash later.
+  if (reg.statusCode !== 201) throw new Error(`register(${username}) failed: ${reg.statusCode} ${reg.body}`);
   const token = reg.cookies.find((c) => c.name === "token")?.value ?? "";
   return { token, username, userId: (reg.json() as { user: { id: string } }).user.id };
 }
@@ -206,5 +208,28 @@ describe("GET /users/:id (profile card)", () => {
     await db.delete(roomMembers).where(and(eq(roomMembers.roomId, generalId), eq(roomMembers.userId, stranger.userId)));
     expect((await get(alice, `/users/${stranger.userId}`)).statusCode).toBe(404);
     expect((await get(alice, "/users/00000000-0000-4000-8000-000000000000")).statusCode).toBe(404);
+  });
+});
+
+describe("GET /rooms memberNames (for the group avatar collage)", () => {
+  type Row = { id: string; type: string; memberNames: string[] };
+
+  it("lists up to 4 members of a group, nothing for DMs and #general", async () => {
+    const alice = await register("cl_alice");
+    // One after another (not Promise.all): signups all join #general, and doing five at the same
+    // instant can race each other.
+    const others: Person[] = [];
+    for (const n of ["cl_b", "cl_c", "cl_d", "cl_e", "cl_f"]) others.push(await register(n));
+    const res = await post(alice, "/rooms", { name: `${PREFIX}_collage`, memberIds: others.map((o) => o.userId) });
+    const roomId = (res.json() as { room: { id: string } }).room.id;
+    await post(alice, "/dms", { username: others[0]!.username });
+
+    const rows = ((await get(alice, "/rooms")).json() as { rooms: Row[] }).rooms;
+    const group = rows.find((r) => r.id === roomId);
+    expect(group?.memberNames).toHaveLength(4);
+    expect(group?.memberNames).toContain(alice.username); // oldest member = the creator
+    expect(rows.filter((r) => r.type === "direct").every((r) => r.memberNames.length === 0)).toBe(true);
+    const general = await ensureGeneralRoom();
+    expect(rows.find((r) => r.id === general)?.memberNames).toEqual([]);
   });
 });
