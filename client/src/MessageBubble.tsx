@@ -48,6 +48,7 @@ export default function MessageBubble({
   myUsername,
   quote,
   onJump,
+  onOpenSender,
   onReply,
   onReact,
   onEdit,
@@ -63,6 +64,7 @@ export default function MessageBubble({
   myUsername: string;
   quote: Quote | null;
   onJump: (messageId: number) => void;
+  onOpenSender: () => void; // tap the name above a bubble: open that person's contact card
   onReply: () => void;
   onReact: (emoji: string | null) => Promise<void>;
   onEdit: (content: string) => Promise<void>;
@@ -226,7 +228,11 @@ export default function MessageBubble({
             (mine ? "bg-bubble-out text-on-accent" : "bg-bubble-in text-ink")
           }
         >
-          {showName && <p className="mb-0.5 text-xs font-semibold text-accent">{message.username}</p>}
+          {showName && (
+            <button onClick={onOpenSender} className="mb-0.5 block text-left text-xs font-semibold text-accent hover:underline">
+              {message.username}
+            </button>
+          )}
 
           {quote && (
             <button

@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { errorText, type Member, type Person, type Room, type User } from "./api.ts";
+import type { Member, Person, Room, User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
-import type { ConnectionStatus, Presence, Receipt } from "./useChat.ts";
+import type { ConnectionStatus, Pending, Presence, Receipt } from "./useChat.ts";
 import Avatar from "./Avatar.tsx";
-import PeoplePicker from "./PeoplePicker.tsx";
+import { lastSeenText } from "./format.ts";
+import PendingBubble from "./PendingBubble.tsx";
 import MembersPanel from "./MembersPanel.tsx";
 import Sheet from "./Sheet.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
@@ -12,17 +13,6 @@ import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
 const MAX_LENGTH = 2000; // same limit as the server
 
 // "last seen today at 14:32" / "last seen yesterday at 09:05" / "last seen 3 Nov at 18:20"
-function lastSeenText(iso: string): string {
-  const seen = new Date(iso);
-  const time = seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  const dayMs = 24 * 60 * 60 * 1000;
-  if (seen >= startOfToday) return `last seen today at ${time}`;
-  if (seen.getTime() >= startOfToday.getTime() - dayMs) return `last seen yesterday at ${time}`;
-  return `last seen ${seen.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
-}
-
 // Messages from the same person within this time join into one "run" (one name, one timestamp).
 const RUN_GAP_MS = 5 * 60 * 1000;
 
@@ -46,6 +36,25 @@ function typingText(names: string[]): string {
   return `${names.length} people are typing…`;
 }
 
+// "Near the bottom" = within this many pixels of the newest message.
+const NEAR_BOTTOM_PX = 120;
+
+// Where to draw the "N unread messages" line: before the oldest unread message. The server counts
+// unread as other people's messages that are not deleted, so we count the same way from the newest.
+function firstUnread(messages: ChatMessage[], meId: string, unread: number): { dividerId: number | null; count: number } {
+  if (unread <= 0) return { dividerId: null, count: 0 };
+  let seen = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.userId === meId || m.deletedAt) continue;
+    seen++;
+    if (seen === unread) return { dividerId: m.id, count: unread };
+  }
+  // More unread than we have loaded: the line goes above everything we have.
+  const oldest = messages[0];
+  return oldest && seen > 0 ? { dividerId: oldest.id, count: unread } : { dividerId: null, count: 0 };
+}
+
 export default function ChatRoom({
   room,
   title,
@@ -63,15 +72,19 @@ export default function ChatRoom({
   onJumpHandled,
   status,
   notice,
+  pending,
+  onRetry,
+  onDiscard,
+  unreadAtOpen,
   onSend,
   onAddMember,
   onSearchPeople,
+  onOpenContact,
   loadMembers,
   onRemoveMember,
   onEditMessage,
   onDeleteMessage,
   onReact,
-  onDeleteChat,
   onEditRoom,
   onSetRole,
   onTransfer,
@@ -95,15 +108,19 @@ export default function ChatRoom({
   onJumpHandled: () => void;
   status: ConnectionStatus;
   notice: string | null;
+  pending: Pending[]; // my messages the server has not confirmed yet (sending / failed)
+  onRetry: (clientId: string) => void;
+  onDiscard: (clientId: string) => void;
+  unreadAtOpen: number; // how many unread messages this room had when I opened it
   onSend: (content: string, replyTo?: number) => boolean;
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   onSearchPeople: (q: string) => Promise<Person[]>;
+  onOpenContact: (userId: string, username: string) => void; // tap a name: open that person's card
   loadMembers: () => Promise<Member[]>;
   onRemoveMember: (userId: string) => Promise<void>;
   onEditMessage: (messageId: number, content: string) => Promise<void>;
   onDeleteMessage: (messageId: number) => Promise<void>;
   onReact: (messageId: number, emoji: string | null) => Promise<void>;
-  onDeleteChat: () => Promise<void>;
   onEditRoom: (changes: { name?: string; description?: string }) => Promise<void>;
   onSetRole: (userId: string, role: "admin" | "member") => Promise<void>;
   onTransfer: (userId: string) => Promise<void>;
@@ -112,29 +129,77 @@ export default function ChatRoom({
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState("");
-  const [adding, setAdding] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
-  // Who is already in the group (loaded when the "Add people" sheet opens) and who I just added.
-  const [memberIds, setMemberIds] = useState<Set<string>>(new Set());
-  const [justAdded, setJustAdded] = useState<Set<string>>(new Set());
-  const [addError, setAddError] = useState<string | null>(null);
-  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
-  const [deleteChatError, setDeleteChatError] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [memberNames, setMemberNames] = useState<string[] | null>(null); // for @-suggestions, loaded on first "@"
-  const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Remembers how the list looked after the last render, to keep the view steady when older
   // messages are added ABOVE it (otherwise the screen would jump to the top).
   const lastLayout = useRef<{ firstId: number | undefined; height: number }>({ firstId: undefined, height: 0 });
   const userScrolling = useRef(false); // set by wheel/touch, so we don't auto-load during our own scrolling
 
-  // Keep the newest message in view: only when a NEW message arrives (not when someone reacts to or
-  // edits an old one, which would yank the screen away from what you are reading).
-  const lastId = messages.length > 0 ? messages[messages.length - 1]?.id : undefined;
+  // ---- Where am I in the conversation? ----
+  // Rule of thumb: if you are reading near the bottom, new messages scroll into view. If you
+  // scrolled UP to read something, the screen must not yank you away: a "↓ N new messages" button
+  // appears instead. Your own messages always take you to the bottom.
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
+  const lastId = lastMessage?.id;
+  const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(true);
+  const [newBelow, setNewBelow] = useState(0);
+  const seenLastId = useRef<number | undefined>(undefined);
+  const seenPending = useRef(0);
+
+  const scrollToBottom = (smooth: boolean) => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+  const syncBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+    atBottomRef.current = near;
+    setAtBottom(near);
+    if (near) setNewBelow(0);
+  };
+
+  // When the room opens: jump to the "N unread" line if there is one, else to the newest message.
+  // (Worked out once, as soon as the room's messages are here, and then left alone.)
+  const [opened, setOpened] = useState<{ dividerId: number | null; count: number } | null>(null);
+  if (opened === null && messages.length > 0) setOpened(firstUnread(messages, user.id, unreadAtOpen));
+  const positioned = useRef(false);
+  useLayoutEffect(() => {
+    if (!opened || positioned.current) return;
+    positioned.current = true;
+    const line = document.getElementById("unread-divider");
+    if (line) line.scrollIntoView({ block: "start" });
+    else scrollToBottom(false);
+    seenLastId.current = lastId;
+    syncBottom();
+    // runs once, when `opened` is first known
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
+
+  // A NEW message arrived (not an edit or a reaction on an old one).
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (!positioned.current || lastId === seenLastId.current) return;
+    const before = seenLastId.current ?? 0;
+    seenLastId.current = lastId;
+    if (atBottomRef.current || lastMessage?.userId === user.id) {
+      scrollToBottom(true);
+    } else {
+      const fresh = messages.filter((m) => m.id > before && m.userId !== user.id && !m.deletedAt).length;
+      if (fresh > 0) setNewBelow((n) => n + fresh);
+    }
+    // only a new newest message matters here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastId]);
+
+  // I just sent something: show it.
+  useEffect(() => {
+    if (pending.length > seenPending.current) scrollToBottom(true);
+    seenPending.current = pending.length;
+  }, [pending.length]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -217,35 +282,6 @@ export default function ChatRoom({
     return { id: m.replyTo.id, username: m.replyTo.username, text: m.replyTo.content, deleted: m.replyTo.deleted };
   };
 
-  const openAdd = () => {
-    setAdding(true);
-    setAddError(null);
-    setJustAdded(new Set());
-    loadMembers()
-      .then((list) => setMemberIds(new Set(list.map((m) => m.id))))
-      .catch(() => undefined); // not fatal: the server ignores someone who is already in
-  };
-
-  const addPerson = async (person: Person) => {
-    setAddError(null);
-    try {
-      await onAddMember(person.username);
-      setJustAdded((set) => new Set(set).add(person.id));
-    } catch (err) {
-      setAddError(errorText(err));
-    }
-  };
-
-  const deleteChat = async () => {
-    setDeleteChatError(null);
-    try {
-      await onDeleteChat(); // on success this whole screen goes away
-    } catch (err) {
-      setDeleteChatError(errorText(err));
-      setConfirmDeleteChat(false);
-    }
-  };
-
   // ✓ sent, ✓✓ received, blue ✓✓ read. Only in DMs; a group shows a single ✓.
   const tickFor = (m: ChatMessage): Tick | null => {
     if (m.userId !== user.id || m.deletedAt) return null;
@@ -256,7 +292,6 @@ export default function ChatRoom({
   };
 
   const online = status === "open";
-  const canAdd = room.type === "group" && room.canManage;
   // #general has everyone in it and nobody can leave it: no member panel there.
   const canSeeMembers = room.type === "group" && !room.isSystem;
 
@@ -274,107 +309,75 @@ export default function ChatRoom({
               ? { text: room.description, tone: "quiet" }
               : null;
 
-  // On a phone the header only has room for icons; from "sm" up the words appear next to them.
-  const headerButton = "flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-sm font-medium text-accent hover:bg-fill";
-  const icon = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+  // The title area is a button: a DM opens the person's contact card, a group opens Group info.
+  const otherId = room.otherUserId;
+  const titleAction: (() => void) | null =
+    room.type === "direct" && otherId
+      ? () => onOpenContact(otherId, room.otherUsername ?? title.replace(/^@/, ""))
+      : canSeeMembers
+        ? () => setShowMembers(true)
+        : null;
+  const headerBody = (
+    <>
+      <Avatar name={title.replace(/^[#@]/, "")} size="md" />
+      <div className="min-w-0 flex-1">
+        <h2 className="truncate text-[15px] font-semibold leading-tight text-ink">{title}</h2>
+        {subtitle && (
+          <p
+            role={subtitle.tone === "typing" ? "status" : undefined}
+            className={
+              "truncate text-xs leading-tight " +
+              (subtitle.tone === "typing" ? "italic text-accent" : subtitle.tone === "live" ? "text-ok" : "text-ink-2")
+            }
+          >
+            {subtitle.text}
+          </p>
+        )}
+      </div>
+      {titleAction && (
+        <svg className="shrink-0 text-ink-3" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      )}
+    </>
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onWheel={() => (userScrolling.current = true)}
         onTouchMove={() => (userScrolling.current = true)}
         onScroll={(e) => {
+          syncBottom();
           // Scrolled to the top by the user: bring in the next page of history.
           if (userScrolling.current && e.currentTarget.scrollTop < 80 && hasMore && !loadingOlder) onLoadOlder();
         }}
         className="min-h-0 flex-1 overflow-y-auto"
       >
         {/* Frosted header: it stays at the top while messages scroll (and blur) underneath. */}
-        <header className="glass sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
+        <header className="glass sticky top-0 z-20 flex items-center gap-1 border-b border-line px-3 py-2.5">
+          <button
+            onClick={onBack}
+            aria-label="Back to chats"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-accent hover:bg-fill md:hidden"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+          {titleAction ? (
             <button
-              onClick={onBack}
-              aria-label="Back to chats"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-accent hover:bg-fill md:hidden"
+              onClick={titleAction}
+              aria-label={room.type === "direct" ? "Contact info" : "Group info"}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-1 py-0.5 text-left hover:bg-fill"
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m15 18-6-6 6-6" />
-              </svg>
+              {headerBody}
             </button>
-            <Avatar name={title.replace(/^[#@]/, "")} size="md" />
-            <div className="min-w-0">
-              <h2 className="truncate text-[15px] font-semibold leading-tight text-ink">{title}</h2>
-              {subtitle && (
-                <p
-                  role={subtitle.tone === "typing" ? "status" : undefined}
-                  className={
-                    "truncate text-xs leading-tight " +
-                    (subtitle.tone === "typing" ? "italic text-accent" : subtitle.tone === "live" ? "text-ok" : "text-ink-2")
-                  }
-                >
-                  {subtitle.text}
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {!online && (
-              <span className="rounded-full bg-fill px-2.5 py-1 text-xs font-medium text-ink-2">Reconnecting…</span>
-            )}
-            {canAdd && (
-              <button
-                onClick={openAdd}
-                className={headerButton}
-                aria-label="Add people"
-                title="Add people"
-              >
-                <svg {...icon}>
-                  <path d="M15 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1" />
-                  <circle cx="8.5" cy="7" r="3.5" />
-                  <path d="M19 8v6M16 11h6" />
-                </svg>
-                <span className="hidden sm:inline">Add people</span>
-              </button>
-            )}
-            {room.type === "direct" &&
-              (confirmDeleteChat ? (
-                <span className="flex items-center gap-1 text-sm">
-                  <button onClick={deleteChat} className="rounded-full px-3 py-1 font-medium text-danger hover:bg-fill">
-                    Delete for me?
-                  </button>
-                  <button onClick={() => setConfirmDeleteChat(false)} className="rounded-full px-3 py-1 text-ink-2 hover:bg-fill">
-                    Cancel
-                  </button>
-                </span>
-              ) : (
-                <button
-                  onClick={() => setConfirmDeleteChat(true)}
-                  className={headerButton}
-                  aria-label="Delete chat"
-                  title="Delete chat"
-                >
-                  <svg {...icon}>
-                    <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
-                  </svg>
-                  <span className="hidden sm:inline">Delete chat</span>
-                </button>
-              ))}
-            {canSeeMembers && (
-              <button
-                onClick={() => setShowMembers(true)}
-                className={headerButton}
-                aria-label="Group info"
-                title="Group info"
-              >
-                <svg {...icon}>
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 11v5M12 8h.01" />
-                </svg>
-                <span className="hidden sm:inline">Group info</span>
-              </button>
-            )}
-          </div>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5">{headerBody}</div>
+          )}
         </header>
 
         <div className="px-4 pb-4 pt-2">
@@ -389,7 +392,7 @@ export default function ChatRoom({
               </button>
             </div>
           )}
-          {messages.length === 0 && <p className="py-10 text-center text-sm text-ink-2">No messages yet. Say hello!</p>}
+          {messages.length === 0 && pending.length === 0 && <p className="py-10 text-center text-sm text-ink-2">No messages yet. Say hello!</p>}
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             const next = messages[i + 1];
@@ -411,6 +414,16 @@ export default function ChatRoom({
                     {dayLabel(m.createdAt)}
                   </p>
                 )}
+                {opened?.dividerId === m.id && (
+                  <div
+                    id="unread-divider"
+                    className="my-3 flex scroll-mt-16 items-center gap-3 text-xs font-semibold text-accent"
+                  >
+                    <span className="h-px flex-1 bg-accent/30" />
+                    {opened.count} unread {opened.count === 1 ? "message" : "messages"}
+                    <span className="h-px flex-1 bg-accent/30" />
+                  </div>
+                )}
                 <MessageBubble
                   message={m}
                   mine={mine}
@@ -422,6 +435,7 @@ export default function ChatRoom({
                   myUsername={user.username}
                   quote={quoteFor(m)}
                   onJump={jumpTo}
+                  onOpenSender={() => onOpenContact(m.userId, m.username)}
                   onReply={() => setReplyingTo(m)}
                   onReact={(emoji) => onReact(m.id, emoji)}
                   onEdit={(content) => onEditMessage(m.id, content)}
@@ -430,15 +444,43 @@ export default function ChatRoom({
               </Fragment>
             );
           })}
-          <div ref={bottomRef} />
+          {pending.map((p, i) => {
+            const original = p.replyTo !== undefined ? byId.get(p.replyTo) : undefined;
+            return (
+              <PendingBubble
+                key={p.clientId}
+                pending={p}
+                quote={
+                  original
+                    ? { id: original.id, username: original.username, text: original.content, deleted: original.deletedAt !== null }
+                    : null
+                }
+                startsGroup={i === 0 && (!lastMessage || lastMessage.userId !== user.id)}
+                onRetry={() => onRetry(p.clientId)}
+                onDiscard={() => onDiscard(p.clientId)}
+              />
+            );
+          })}
         </div>
       </div>
 
-      {deleteChatError && (
-        <p role="alert" className="mx-4 mb-2 text-xs text-danger">
-          {deleteChatError}
-        </p>
+      {!atBottom && (
+        <button
+          onClick={() => {
+            scrollToBottom(true);
+            setNewBelow(0);
+          }}
+          aria-label={newBelow > 0 ? `${newBelow} new messages, jump to newest` : "Jump to newest message"}
+          className="animate-fade absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-accent px-3.5 py-2 text-sm font-semibold text-on-accent shadow-lg hover:bg-accent-hover"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="m19 12-7 7-7-7" />
+          </svg>
+          {newBelow > 0 && <span>{newBelow} new {newBelow === 1 ? "message" : "messages"}</span>}
+        </button>
       )}
+      </div>
 
       {notice && (
         <div role="status" className="mx-4 mb-2 rounded-xl bg-accent-soft px-3 py-2 text-sm text-ink">
@@ -512,21 +554,6 @@ export default function ChatRoom({
         )}
       </form>
 
-      {adding && canAdd && (
-        <Sheet title="Add people" onClose={() => setAdding(false)}>
-          {addError && (
-            <p role="alert" className="mb-2 rounded-xl bg-fill px-3 py-2 text-sm text-danger">
-              {addError}
-            </p>
-          )}
-          <PeoplePicker
-            search={onSearchPeople}
-            onPick={(p) => void addPerson(p)}
-            disabledNote={(p) => (justAdded.has(p.id) ? "Added ✓" : memberIds.has(p.id) ? "In group" : null)}
-          />
-        </Sheet>
-      )}
-
       {showMembers && canSeeMembers && (
         <Sheet title="Group info" onClose={() => setShowMembers(false)}>
           <MembersPanel
@@ -539,6 +566,9 @@ export default function ChatRoom({
             onTransfer={onTransfer}
             onDelete={onDeleteRoom}
             onLeave={onLeave}
+            onAddMember={onAddMember}
+            onSearchPeople={onSearchPeople}
+            onOpenContact={onOpenContact}
           />
         </Sheet>
       )}

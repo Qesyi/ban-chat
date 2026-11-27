@@ -138,8 +138,13 @@ export const messages = pgTable(
     // Usernames @-mentioned in the text who were members of the room when it was written/edited.
     // (Usernames can't change, so storing them is safe and saves a lookup on every history load.)
     mentions: text("mentions").array().notNull().default([]),
+    // A random "ticket number" the sender's browser attaches to each send. If the same ticket
+    // arrives twice (a retry after a dropped connection), the message is saved only once.
+    // (Rows without a ticket never conflict: Postgres treats NULLs as different.)
+    clientId: varchar("client_id", { length: 64 }),
   },
   (t) => [
+    uniqueIndex("messages_user_client_id_unique").on(t.userId, t.clientId),
     // "Show me the latest messages in room X" is THE query this app runs constantly.
     index("messages_room_id_id_idx").on(t.roomId, t.id),
   ],

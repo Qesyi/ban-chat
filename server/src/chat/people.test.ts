@@ -4,6 +4,7 @@ import { and, eq, inArray, like } from "drizzle-orm";
 import { buildApp } from "../app.js";
 import { db, pool } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
+import { ensureGeneralRoom } from "./general.js";
 
 // People search ("phonebook") and creating a group together with its first members.
 // Own email domain + room-name prefix so other test files can't interfere.
@@ -155,5 +156,55 @@ describe("POST /rooms with memberIds", () => {
     expect((await post(alice, "/rooms", { name: `${PREFIX}_bad`, memberIds: ["nope"] })).statusCode).toBe(400);
     const many = Array.from({ length: 51 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
     expect((await post(alice, "/rooms", { name: `${PREFIX}_many`, memberIds: many })).statusCode).toBe(400);
+  });
+});
+
+describe("GET /users/:id (profile card)", () => {
+  type Profile = {
+    user: { id: string; username: string; about: string };
+    commonGroups: { id: string; name: string }[];
+    dmRoomId: string | null;
+  };
+
+  it("needs a login and a valid id", async () => {
+    expect((await get(null, "/users/00000000-0000-4000-8000-000000000000")).statusCode).toBe(401);
+    const alice = await register("pr_alice");
+    expect((await get(alice, "/users/not-a-uuid")).statusCode).toBe(400);
+  });
+
+  it("shows the person, the groups we share (never #general) and no DM yet", async () => {
+    const alice = await register("pr_a");
+    const bob = await register("pr_b");
+    const made = await post(alice, "/rooms", { name: `${PREFIX}_common`, memberIds: [bob.userId] });
+    const roomId = (made.json() as { room: { id: string } }).room.id;
+
+    const res = await get(alice, `/users/${bob.userId}`);
+    expect(res.statusCode).toBe(200);
+    const profile = res.json() as Profile;
+    expect(profile.user.username).toBe(bob.username);
+    expect(Object.keys(profile.user).sort()).toEqual(["about", "id", "username"]); // never the email
+    expect(profile.commonGroups).toEqual([{ id: roomId, name: `${PREFIX}_common` }]);
+    expect(profile.dmRoomId).toBeNull();
+  });
+
+  it("reports my DM with them, and forgets it once I delete that chat", async () => {
+    const alice = await register("pd_a");
+    const bob = await register("pd_b");
+    const dm = await post(alice, "/dms", { username: bob.username });
+    const dmId = (dm.json() as { room: { id: string } }).room.id;
+    expect(((await get(alice, `/users/${bob.userId}`)).json() as Profile).dmRoomId).toBe(dmId);
+
+    await post(alice, `/rooms/${dmId}/hide`, {});
+    expect(((await get(alice, `/users/${bob.userId}`)).json() as Profile).dmRoomId).toBeNull();
+  });
+
+  it("answers 404 for someone I share no room with (same as 'no such user')", async () => {
+    const alice = await register("ps_a");
+    const stranger = await register("ps_s");
+    // Everybody joins #general at sign-up; take the stranger out so nothing is shared.
+    const generalId = await ensureGeneralRoom();
+    await db.delete(roomMembers).where(and(eq(roomMembers.roomId, generalId), eq(roomMembers.userId, stranger.userId)));
+    expect((await get(alice, `/users/${stranger.userId}`)).statusCode).toBe(404);
+    expect((await get(alice, "/users/00000000-0000-4000-8000-000000000000")).statusCode).toBe(404);
   });
 });

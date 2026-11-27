@@ -36,5 +36,6 @@ export const receiptSchema = z
 export const transferSchema = z.object({ userId: z.uuid() });
 export const addMemberSchema = z.object({ username });
 export const createDmSchema = z.object({ username });
+export const userParamsSchema = z.object({ id: z.uuid() });
 export const roomParamsSchema = z.object({ id: z.uuid() });
 export const memberParamsSchema = z.object({ id: z.uuid(), userId: z.uuid() });

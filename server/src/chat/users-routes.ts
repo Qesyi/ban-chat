@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { validationError } from "../http-errors.js";
-import { peopleQuerySchema } from "./schemas.js";
+import { peopleQuerySchema, userParamsSchema } from "./schemas.js";
 
 const MAX_KNOWN = 50; // "people I chat with"
 const MAX_FOUND = 20; // search results
@@ -19,7 +19,7 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
   // Only id, username and about leave here. Never the email.
   app.get(
     "/users",
-    { preHandler: requireAuth, config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    { preHandler: requireAuth, config: { rateLimit: { max: 60, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const parsed = peopleQuerySchema.safeParse(request.query);
       if (!parsed.success) return reply.status(400).send(validationError(parsed.error.issues));
@@ -54,4 +54,48 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       return { users: found };
     },
   );
+
+  // One person's profile card: who they are, which groups we share, and my DM with them (if any).
+  // You may only look at people you share at least one room with (#general counts: you see each
+  // other there anyway). Everyone else gets 404, exactly like "no such user".
+  app.get("/users/:id", { preHandler: requireAuth }, async (request, reply) => {
+    const params = userParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const me = request.user.sub;
+    const targetId = params.data.id;
+
+    const mine = alias(roomMembers, "my_member");
+    const theirs = alias(roomMembers, "their_member");
+    const shared = await db
+      .select({
+        roomId: rooms.id,
+        type: rooms.type,
+        name: rooms.name,
+        isSystem: rooms.isSystem,
+        myHidden: mine.hidden,
+      })
+      .from(theirs)
+      .innerJoin(mine, and(eq(mine.roomId, theirs.roomId), eq(mine.userId, me)))
+      .innerJoin(rooms, eq(rooms.id, theirs.roomId))
+      .where(eq(theirs.userId, targetId));
+    if (shared.length === 0) return reply.status(404).send({ error: "User not found" });
+
+    const rows = await db
+      .select({ id: users.id, username: users.username, about: users.about })
+      .from(users)
+      .where(eq(users.id, targetId))
+      .limit(1);
+    const person = rows[0];
+    if (!person) return reply.status(404).send({ error: "User not found" });
+
+    return {
+      user: person,
+      // #general is not listed: everybody is in it, so it says nothing.
+      commonGroups: shared
+        .filter((r) => r.type === "group" && !r.isSystem)
+        .map((r) => ({ id: r.roomId, name: r.name ?? "group" })),
+      // My DM with them, unless I deleted it from my list.
+      dmRoomId: shared.find((r) => r.type === "direct" && !r.myHidden)?.roomId ?? null,
+    };
+  });
 };

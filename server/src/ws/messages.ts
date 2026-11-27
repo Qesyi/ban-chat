@@ -12,6 +12,12 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),
     // Optional: "this is a reply to message N"
     replyTo: z.number().int().positive().optional(),
+    // Optional: a random ticket for THIS send. Retrying with the same ticket can never post twice,
+    // and the echo carries it back so the sender's screen can swap "sending..." for the real message.
+    clientId: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{8,64}$/)
+      .optional(),
   }),
   // "I'm typing in this room" (never stored; the client repeats it every few seconds while typing)
   z.object({ type: z.literal("typing"), roomId: z.uuid() }),

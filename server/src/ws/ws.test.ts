@@ -46,8 +46,15 @@ async function connect(headers: Record<string, string>) {
     while (inbox.length === 0) await new Promise<void>((r) => (wake = r));
     return inbox.shift();
   };
+  // Skips anything else (a late "joined", presence...) until a note of the wanted type arrives.
+  const nextOfType = async (type: string) => {
+    for (;;) {
+      const m = await next();
+      if (m.type === type) return m;
+    }
+  };
   const sendJson = (payload: unknown) => ws.send(JSON.stringify(payload));
-  return { ws, next, sendJson };
+  return { ws, next, nextOfType, sendJson };
 }
 
 // Register + connect + swallow the welcome message.
@@ -145,7 +152,7 @@ describe("chat", () => {
     }
 
     a.sendJson({ type: "send", roomId: generalId, content: "  hello room  " });
-    const [forA, forB] = [await a.next(), await b.next()];
+    const [forA, forB] = [await a.nextOfType("message"), await b.nextOfType("message")];
 
     for (const msg of [forA, forB]) {
       expect(msg.type).toBe("message");

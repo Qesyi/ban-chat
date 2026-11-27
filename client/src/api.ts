@@ -54,6 +54,8 @@ export type SearchResult = {
 export type MemberRole = "owner" | "admin" | "member";
 // Someone you can start a chat with (the "phonebook"): never includes the email.
 export type Person = { id: string; username: string; about: string };
+// One person's profile card: who they are, the groups we share, and my DM with them (null = none).
+export type Profile = { user: Person; commonGroups: { id: string; name: string }[]; dmRoomId: string | null };
 export type Member = { id: string; username: string; about: string; role: MemberRole; isOwner: boolean };
 
 // What to call a room on screen.
@@ -119,6 +121,7 @@ export const api = {
   // Create a group together with its first members (their user ids).
   createRoom: (name: string, memberIds: string[] = []) =>
     request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name, memberIds } }).then((r) => r.room),
+  profile: (userId: string) => request<Profile>(`/users/${userId}`),
   // q = "" -> people I already chat with; otherwise a search over everyone.
   people: (q: string) => request<{ users: Person[] }>(`/users?q=${encodeURIComponent(q)}`).then((r) => r.users),
   openDm: (username: string) =>

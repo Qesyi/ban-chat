@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { roomLabel, type Room, type SearchResult, type User } from "./api.ts";
+import { roomLabel, type Person, type Room, type SearchResult, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
 
 // What the sidebar shows under a chat's name. Worked out by the screen (it knows the live messages).
@@ -47,6 +47,8 @@ export default function Sidebar({
   onSelect,
   onNewChat,
   onSearch,
+  onSearchPeople,
+  onOpenPerson,
   onOpenResult,
   onOpenProfile,
   className,
@@ -59,6 +61,8 @@ export default function Sidebar({
   onSelect: (roomId: string) => void;
   onNewChat: () => void;
   onSearch: (q: string) => Promise<SearchResult[]>;
+  onSearchPeople: (q: string) => Promise<Person[]>;
+  onOpenPerson: (username: string) => Promise<void>; // open (or start) a chat with this person
   onOpenResult: (result: SearchResult) => void;
   onOpenProfile: () => void;
   className: string;
@@ -85,6 +89,35 @@ export default function Sidebar({
   }, [q, searching, onSearch]);
 
   const current = searching && answer?.q === q ? answer : null;
+
+  // People: anyone on the app whose username matches (1+ characters). Same "answer remembers its query" rule.
+  const [peopleAnswer, setPeopleAnswer] = useState<{ q: string; list: Person[]; failed: boolean } | null>(null);
+  const wantsPeople = q.length >= 1;
+  useEffect(() => {
+    if (!wantsPeople) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      onSearchPeople(q)
+        .then((list) => !cancelled && setPeopleAnswer({ q, list, failed: false }))
+        .catch(() => !cancelled && setPeopleAnswer({ q, list: [], failed: true }));
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [q, wantsPeople, onSearchPeople]);
+  const currentPeople = wantsPeople && peopleAnswer?.q === q ? peopleAnswer : null;
+
+  // Chats: my own conversations whose name matches (instant, no server needed).
+  const lowered = q.toLowerCase();
+  const matchingChats = q ? rooms.filter((r) => roomLabel(r).replace(/^[#@]/, "").toLowerCase().includes(lowered)) : [];
+  // Someone I already have a DM with shows up under Chats, so leave them out of People.
+  const dmNames = new Set(rooms.filter((r) => r.type === "direct").map((r) => r.otherUsername));
+  const peopleToShow = (currentPeople?.list ?? []).filter((p) => !dmNames.has(p.username));
+  const waiting = !currentPeople || (searching && !current);
+  const nothingFound =
+    !waiting && matchingChats.length === 0 && peopleToShow.length === 0 && (current?.hits.length ?? 0) === 0;
+  const sectionTitle = "px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-ink-3";
 
   return (
     <aside
@@ -137,8 +170,8 @@ export default function Sidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            aria-label="Search messages"
+            placeholder="Search chats, people, messages"
+            aria-label="Search"
             maxLength={100}
             className="w-full rounded-xl bg-fill py-2 pl-9 pr-8 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
           />
@@ -157,34 +190,88 @@ export default function Sidebar({
 
       {query ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 text-sm">
-          {!searching && <p className="p-4 text-xs text-ink-2">Type at least 2 characters.</p>}
-          {searching && !current && <p className="p-4 text-xs text-ink-2">Searching…</p>}
-          {current?.failed && <p className="p-4 text-xs text-danger">Search failed. Try again.</p>}
-          {current && !current.failed && current.hits.length === 0 && (
-            <p className="p-4 text-xs text-ink-2">No messages found.</p>
+          {matchingChats.length > 0 && (
+            <>
+              <p className={sectionTitle}>Chats</p>
+              <ul className="space-y-0.5">
+                {matchingChats.map((room) => {
+                  const label = roomLabel(room);
+                  return (
+                    <li key={room.id}>
+                      <button
+                        onClick={() => {
+                          setQuery("");
+                          onSelect(room.id);
+                        }}
+                        className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-fill"
+                      >
+                        <Avatar name={label.replace(/^[#@]/, "")} size="md" />
+                        <span className="truncate text-[15px] font-medium text-ink">{label}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
-          <ul className="space-y-0.5">
-            {current?.hits.map((r) => (
-              <li key={r.messageId}>
-                <button
-                  onClick={() => {
-                    setQuery("");
-                    onOpenResult(r);
-                  }}
-                  className="block w-full rounded-xl px-3 py-2.5 text-left hover:bg-fill"
-                >
-                  <span className="flex items-baseline justify-between gap-2">
-                    <span className="truncate font-semibold text-ink">{resultLabel(r)}</span>
-                    <span className="shrink-0 text-xs text-ink-3">{shortTime(r.createdAt)}</span>
-                  </span>
-                  <span className="block truncate text-xs text-ink-2">@{r.username}</span>
-                  <span className="mt-0.5 block break-words text-[13px] text-ink">
-                    <Highlighted text={r.snippet} query={q} />
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+
+          {peopleToShow.length > 0 && (
+            <>
+              <p className={sectionTitle}>People</p>
+              <ul className="space-y-0.5">
+                {peopleToShow.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      onClick={() => {
+                        setQuery("");
+                        onOpenPerson(p.username).catch(() => undefined);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-fill"
+                    >
+                      <Avatar name={p.username} size="md" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-medium text-ink">@{p.username}</span>
+                        {p.about && <span className="block truncate text-xs text-ink-2">{p.about}</span>}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {current && !current.failed && current.hits.length > 0 && (
+            <>
+              <p className={sectionTitle}>Messages</p>
+              <ul className="space-y-0.5">
+                {current.hits.map((r) => (
+                  <li key={r.messageId}>
+                    <button
+                      onClick={() => {
+                        setQuery("");
+                        onOpenResult(r);
+                      }}
+                      className="block w-full rounded-xl px-3 py-2.5 text-left hover:bg-fill"
+                    >
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className="truncate font-semibold text-ink">{resultLabel(r)}</span>
+                        <span className="shrink-0 text-xs text-ink-3">{shortTime(r.createdAt)}</span>
+                      </span>
+                      <span className="block truncate text-xs text-ink-2">@{r.username}</span>
+                      <span className="mt-0.5 block break-words text-[13px] text-ink">
+                        <Highlighted text={r.snippet} query={q} />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {waiting && matchingChats.length === 0 && <p className="p-4 text-xs text-ink-2">Searching…</p>}
+          {current?.failed && <p className="p-4 text-xs text-danger">Message search failed. Try again.</p>}
+          {currentPeople?.failed && <p className="p-4 text-xs text-danger">Could not search people. Try again.</p>}
+          {nothingFound && <p className="p-4 text-xs text-ink-2">No chats, people or messages found.</p>}
         </div>
       ) : (
         <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">

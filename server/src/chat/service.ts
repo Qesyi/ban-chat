@@ -171,6 +171,17 @@ export async function resolveMentions(roomId: string, content: string): Promise<
   return rows.map((r) => r.username).sort();
 }
 
+// "Did I already save a message with this ticket?" (A retry after a dropped connection asks this.)
+export async function findByClientId(userId: string, clientId: string): Promise<ChatMessage | undefined> {
+  const rows = await db
+    .select({ id: messages.id, roomId: messages.roomId })
+    .from(messages)
+    .where(and(eq(messages.userId, userId), eq(messages.clientId, clientId)))
+    .limit(1);
+  const hit = rows[0];
+  return hit ? await loadMessage(hit.roomId, hit.id) : undefined;
+}
+
 // The database assigns the id (the order) and the timestamp. We never invent them.
 export async function saveMessage(input: {
   roomId: string;
@@ -178,6 +189,7 @@ export async function saveMessage(input: {
   username: string;
   content: string;
   replyToId?: number;
+  clientId?: string;
 }): Promise<ChatMessage> {
   const mentions = await resolveMentions(input.roomId, input.content);
   const rows = await db
@@ -188,10 +200,17 @@ export async function saveMessage(input: {
       content: input.content,
       replyToId: input.replyToId ?? null,
       mentions,
+      clientId: input.clientId ?? null,
     })
+    // The same ticket twice = the same message: do nothing, then hand back the one we have.
+    .onConflictDoNothing({ target: [messages.userId, messages.clientId] })
     .returning({ id: messages.id, createdAt: messages.createdAt });
   const row = rows[0];
-  if (!row) throw new Error("Insert returned no row");
+  if (!row) {
+    const existing = input.clientId ? await findByClientId(input.userId, input.clientId) : undefined;
+    if (!existing) throw new Error("Insert returned no row");
+    return existing;
+  }
 
   // A reply needs the original's preview, so load it back; a plain message is built directly.
   if (input.replyToId !== undefined) {

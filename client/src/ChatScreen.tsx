@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, roomLabel, type Room, type SearchResult, type User } from "./api.ts";
 import ChatRoom from "./ChatRoom.tsx";
+import ContactSheet from "./ContactSheet.tsx";
 import NewChatSheet from "./NewChatSheet.tsx";
 import ProfilePanel from "./ProfilePanel.tsx";
 import Sheet from "./Sheet.tsx";
@@ -25,6 +26,10 @@ export default function ChatScreen({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  // Whose contact card is open (tap a name anywhere).
+  const [contact, setContact] = useState<{ id: string; username: string } | null>(null);
+  // How many unread messages the room had when I opened it (the chat draws an "N unread" line).
+  const [openUnread, setOpenUnread] = useState<{ roomId: string; count: number } | null>(null);
   // A search result was clicked: scroll to this message once its room is open.
   const [pendingJump, setPendingJump] = useState<{ roomId: string; messageId: number } | null>(null);
   // useChat is created AFTER refreshRooms (it needs it), so refreshRooms reaches useChat's
@@ -67,7 +72,10 @@ export default function ChatScreen({
     ensureLoaded,
     status,
     notice,
+    pending,
     send,
+    retry,
+    discard,
     sendTyping,
     markRead,
     forgetRoom,
@@ -93,6 +101,7 @@ export default function ChatScreen({
         const first = list.find((r) => r.name === "general") ?? list[0];
         const wide = window.matchMedia("(min-width: 768px)").matches;
         setActiveId((current) => current ?? (wide ? (first?.id ?? null) : null));
+        if (wide && first) setOpenUnread((cur) => cur ?? { roomId: first.id, count: first.unreadCount });
         setLoad({ status: "ready" });
       })
       .catch((err: unknown) => {
@@ -108,9 +117,12 @@ export default function ChatScreen({
   const openRoom = useCallback(
     (roomId: string | null) => {
       setActiveId(roomId);
-      if (roomId) markRead(roomId);
+      if (roomId) {
+        setOpenUnread({ roomId, count: unread[roomId] ?? 0 }); // before the badge is cleared
+        markRead(roomId);
+      }
     },
-    [markRead],
+    [markRead, unread],
   );
 
   const openResult = useCallback(
@@ -137,6 +149,8 @@ export default function ChatScreen({
 
   const search = useCallback((q: string) => guard(() => api.search(q)), [guard]);
 
+  const loadProfile = useCallback((userId: string) => guard(() => api.profile(userId)), [guard]);
+
   const people = useCallback((q: string) => guard(() => api.people(q)), [guard]);
 
   const createGroup = async (name: string, memberIds: string[]) => {
@@ -162,6 +176,17 @@ export default function ChatScreen({
     onUserUpdated(updated);
     await guard(refreshRooms);
   };
+
+  // The browser tab shows how many unread messages there are: "(3) BorakApani".
+  const baseTitle = useRef(document.title);
+  const totalUnread = useMemo(() => Object.values(unread).reduce((sum, n) => sum + n, 0), [unread]);
+  useEffect(() => {
+    const base = baseTitle.current;
+    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? "99+" : totalUnread}) ${base}` : base;
+    return () => {
+      document.title = base;
+    };
+  }, [totalUnread]);
 
   const logout = async () => {
     await api.logout().catch(() => undefined);
@@ -209,7 +234,13 @@ export default function ChatScreen({
   );
 
   return (
-    <div className="flex h-full bg-canvas text-ink">
+    <div className="flex h-full flex-col bg-canvas text-ink">
+      {status === "reconnecting" && (
+        <div role="status" className="animate-fade bg-fill px-4 py-1.5 text-center text-xs font-medium text-ink-2">
+          Connection lost. Reconnecting…
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1">
       {load.status === "loading" && <p className="p-6 text-ink-2">Loading…</p>}
       {load.status === "error" && <p className="p-6 text-danger">{load.message}</p>}
       {load.status === "ready" && (
@@ -224,6 +255,8 @@ export default function ChatScreen({
             unread={unread}
             onSelect={openRoom}
             onNewChat={() => setShowNew(true)}
+            onSearchPeople={people}
+            onOpenPerson={openDm}
             onSearch={search}
             onOpenResult={openResult}
             onOpenProfile={() => setShowProfile(true)}
@@ -251,9 +284,14 @@ export default function ChatScreen({
               onJumpHandled={() => setPendingJump(null)}
               status={status}
               notice={notice}
+              pending={pending.filter((p) => p.roomId === activeRoom.id)}
+              onRetry={retry}
+              onDiscard={discard}
+              unreadAtOpen={openUnread?.roomId === activeRoom.id ? openUnread.count : 0}
               onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               onSearchPeople={people}
+              onOpenContact={(id, username) => setContact({ id, username })}
               loadMembers={() => guard(() => api.members(activeRoom.id))}
               onRemoveMember={(userId) => guard(() => api.removeMember(activeRoom.id, userId))}
               onEditMessage={async (messageId, content) => {
@@ -270,11 +308,6 @@ export default function ChatScreen({
                   emoji ? api.react(activeRoom.id, messageId, emoji) : api.unreact(activeRoom.id, messageId),
                 );
                 applyMessage(updated);
-              }}
-              onDeleteChat={async () => {
-                await guard(() => api.hideRoom(activeRoom.id));
-                forgetRoom(activeRoom.id); // don't wait for the note
-                await guard(refreshRooms); // it is gone from the list: we go back to the chat list
               }}
               onEditRoom={async (changes) => {
                 await guard(() => api.updateRoom(activeRoom.id, changes));
@@ -310,6 +343,8 @@ export default function ChatScreen({
         </>
       )}
 
+      </div>
+
       {showNew && (
         <NewChatSheet
           search={people}
@@ -322,6 +357,22 @@ export default function ChatScreen({
             setShowNew(false);
           }}
           onClose={() => setShowNew(false)}
+        />
+      )}
+
+      {contact && (
+        <ContactSheet
+          person={contact}
+          presence={user.showPresence ? presence[contact.id] : undefined}
+          loadProfile={loadProfile}
+          onMessage={openDm}
+          onOpenGroup={openRoom}
+          onDeleteChat={async (roomId) => {
+            await guard(() => api.hideRoom(roomId));
+            forgetRoom(roomId); // don't wait for the note
+            await guard(refreshRooms); // it is gone from the list: back to the chat list
+          }}
+          onClose={() => setContact(null)}
         />
       )}
 

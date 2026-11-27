@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { errorText, type Member, type Room, type User } from "./api.ts";
+import { errorText, type Member, type Person, type Room, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
+import PeoplePicker from "./PeoplePicker.tsx";
 
 // Small text actions inside a member row.
 const act = "text-xs font-medium hover:underline disabled:opacity-50";
@@ -18,6 +19,9 @@ export default function MembersPanel({
   onTransfer,
   onDelete,
   onLeave,
+  onAddMember,
+  onSearchPeople,
+  onOpenContact,
 }: {
   room: Room;
   user: User;
@@ -28,6 +32,9 @@ export default function MembersPanel({
   onTransfer: (userId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onLeave: () => Promise<void>;
+  onAddMember: (username: string) => Promise<{ added: boolean }>;
+  onSearchPeople: (q: string) => Promise<Person[]>;
+  onOpenContact: (userId: string, username: string) => void;
 }) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +47,8 @@ export default function MembersPanel({
   const [nameDraft, setNameDraft] = useState(room.name ?? "");
   const [descDraft, setDescDraft] = useState(room.description ?? "");
   const [reloads, setReloads] = useState(0); // bump to re-read the list
+  const [view, setView] = useState<"main" | "add">("main");
+  const [justAdded, setJustAdded] = useState<Set<string>>(new Set());
 
   // The parent passes a fresh function every render: keep the latest in a ref so that does not
   // make us re-fetch over and over.
@@ -89,6 +98,43 @@ export default function MembersPanel({
 
   const isOwner = room.isOwner;
   const nameMatches = typedName.trim().toLowerCase() === (room.name ?? "").toLowerCase();
+
+  const addPerson = (p: Person) =>
+    void run(
+      async () => {
+        await onAddMember(p.username);
+        setJustAdded((set) => new Set(set).add(p.id));
+      },
+      { reload: true },
+    );
+
+  // "Add people": the same phonebook as New chat, right inside Group info.
+  if (view === "add") {
+    const inGroup = new Set((members ?? []).map((m) => m.id));
+    return (
+      <div className="text-sm">
+        <button
+          onClick={() => setView("main")}
+          className="mb-2 flex items-center gap-1 rounded-full py-1 pr-3 text-[15px] font-medium text-accent hover:underline"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          Group info
+        </button>
+        {error && (
+          <p role="alert" className="mb-2 rounded-xl bg-fill px-3 py-2 text-xs text-danger">
+            {error}
+          </p>
+        )}
+        <PeoplePicker
+          search={onSearchPeople}
+          onPick={addPerson}
+          disabledNote={(p) => (justAdded.has(p.id) ? "Added ✓" : inGroup.has(p.id) ? "In group" : null)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="text-sm">
@@ -164,6 +210,24 @@ export default function MembersPanel({
       {members === null && !error && <p className="py-2 text-center text-ink-2">Loading…</p>}
       {members && (
         <ul className="divide-y divide-line overflow-hidden rounded-2xl bg-fill">
+          {room.canManage && (
+            <li>
+              <button
+                onClick={() => {
+                  setError(null);
+                  setView("add");
+                }}
+                className="flex w-full items-center gap-3 px-3 py-2.5 text-left font-medium text-accent hover:bg-fill-2"
+              >
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent-soft">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </span>
+                Add people
+              </button>
+            </li>
+          )}
           {members.map((m) => {
             const isMe = m.id === user.id;
             // Owner may remove anyone; an admin only regular members. (The server enforces this too.)
@@ -171,7 +235,12 @@ export default function MembersPanel({
             const hasActions = (isOwner && !isMe) || canRemove;
             return (
               <li key={m.id} className="px-3 py-2.5">
-                <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onOpenContact(m.id, m.username)}
+                  disabled={isMe}
+                  className="flex w-full items-center gap-3 text-left disabled:cursor-default"
+                >
                   <Avatar name={m.username} size="md" />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
@@ -190,7 +259,7 @@ export default function MembersPanel({
                     </span>
                     {m.about && <span className="block truncate text-xs text-ink-2">{m.about}</span>}
                   </span>
-                </div>
+                </button>
 
                 {hasActions && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 pl-12">

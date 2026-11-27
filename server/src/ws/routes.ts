@@ -9,7 +9,14 @@ import { requireAuth } from "../auth/guard.js";
 import { roomTopic, userTopic, type RoomBus } from "../chat/bus.js";
 import type { Registry } from "../chat/registry.js";
 import { PRESENCE_RENEW_MS, type Presence } from "../chat/presence.js";
-import { isMember, recentMessages, replyTargetExists, saveMessage, unhideRoom } from "../chat/service.js";
+import {
+  findByClientId,
+  isMember,
+  recentMessages,
+  replyTargetExists,
+  saveMessage,
+  unhideRoom,
+} from "../chat/service.js";
 import { clientMessageSchema } from "./messages.js";
 import { TokenBucket, type MessageLimit } from "./token-bucket.js";
 
@@ -121,13 +128,22 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
               opts.registry.leave(msg.roomId, socket); // stop hearing a room you've been removed from
               return sendError("not_a_member", "You are not a member of this room", {
                 roomId: msg.roomId,
+                clientId: msg.clientId,
               });
+            }
+
+            // A retry of something we already saved (the first answer got lost): don't post it
+            // again, just give the sender's screen the saved message. Everyone else already has it.
+            if (msg.clientId) {
+              const already = await findByClientId(user.id, msg.clientId);
+              if (already) return send({ type: "message", message: already, clientId: msg.clientId });
             }
 
             // A reply must point at a real message in THIS room.
             if (msg.replyTo !== undefined && !(await replyTargetExists(msg.roomId, msg.replyTo))) {
               return sendError("bad_reply", "The message you are replying to no longer exists", {
                 roomId: msg.roomId,
+                clientId: msg.clientId,
               });
             }
 
@@ -140,10 +156,14 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
                 username: user.username,
                 content: msg.content,
                 replyToId: msg.replyTo,
+                clientId: msg.clientId,
               });
             } catch (err) {
               request.log.error({ err }, "failed to save message");
-              return sendError("save_failed", "Your message could not be saved. Please try again.");
+              return sendError("save_failed", "Your message could not be saved. Please try again.", {
+                roomId: msg.roomId,
+                clientId: msg.clientId,
+              });
             }
 
             // A chat someone deleted from their list comes back when a new message arrives.
@@ -160,7 +180,7 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             // ...THEN publish to Redis. Every server (including this one) delivers its own copy
             // to its own users, so there is exactly one delivery path.
             try {
-              await opts.bus.publish(roomTopic(msg.roomId), { type: "message", message: saved });
+              await opts.bus.publish(roomTopic(msg.roomId), { type: "message", message: saved, clientId: msg.clientId });
             } catch (err) {
               // The message IS saved; people will see it in history next time they join.
               request.log.error({ err }, "failed to publish message");

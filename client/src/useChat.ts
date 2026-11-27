@@ -7,6 +7,18 @@ export type ConnectionStatus = "connecting" | "open" | "reconnecting";
 // How far the OTHER person in a DM has received / read (message ids). Read implies received.
 export type Receipt = { delivered: number; read: number };
 
+// A message I just sent that the server has not confirmed yet ("sending..."), or that failed
+// ("Not sent. Retry"). It lives only here, until the server's copy arrives and replaces it.
+export type Pending = {
+  clientId: string; // the "ticket": retrying with the same one can never post twice
+  roomId: string;
+  content: string;
+  replyTo?: number;
+  createdAt: string;
+  status: "sending" | "failed";
+  error?: string;
+};
+
 // Is this person online right now? If not, when were they last seen (null = unknown / hidden).
 export type Presence = { online: boolean; lastSeen: string | null };
 
@@ -18,10 +30,23 @@ const TYPING_SHOWN_MS = 5000;
 // We send at most one "typing" note per room in this time.
 const TYPING_SEND_GAP_MS = 3000;
 
+// No confirmation from the server after this long: show "Not sent. Retry".
+const SEND_TIMEOUT_MS = 10_000;
+// If the line drops, unconfirmed messages are sent again by themselves after reconnecting, unless
+// they are older than this (then the person decides).
+const AUTO_RESEND_MAX_AGE_MS = 5 * 60_000;
+const LINE_LOST = "Connection lost";
+
+// A random ticket for one send. (crypto.randomUUID only exists on https and localhost.)
+function newTicket(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
 type ServerMessage =
   | { type: "welcome" }
   | { type: "joined"; roomId: string; history: ChatMessage[] }
-  | { type: "message"; message: ChatMessage }
+  | { type: "message"; message: ChatMessage; clientId?: string } // clientId = my ticket, echoed back
   | { type: "message_updated"; message: ChatMessage } // someone edited or deleted a message
   | { type: "room_added"; roomId: string } // a note in our personal mailbox
   | { type: "room_removed"; roomId: string } // ...or the server cutting us off from a room
@@ -31,7 +56,7 @@ type ServerMessage =
   | { type: "presence"; userId: string; online: boolean; lastSeen: string | null } // a DM partner came/went
   | { type: "room_read"; roomId: string } // I read this room (maybe on another tab or device)
   | { type: "room_hidden"; roomId: string } // I deleted this chat from my list (maybe in another tab)
-  | { type: "error"; code: string; message: string };
+  | { type: "error"; code: string; message: string; clientId?: string };
 
 function parseServerMessage(data: unknown): ServerMessage | null {
   try {
@@ -83,6 +108,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const [loadingOlder, setLoadingOlder] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [notice, setNotice] = useState<string | null>(null);
+  const [pending, setPending] = useState<Pending[]>([]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -91,6 +117,8 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const lastTypingSent = useRef<Record<string, number>>({});
   // Paging bookkeeping (refs, because a loop that loads several pages needs the newest values at once).
   const messagesRef = useRef<Record<string, ChatMessage[]>>({});
+  const pendingRef = useRef<Pending[]>([]);
+  const sendTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>()); // one "no answer" timer per ticket
   const oldestRef = useRef<Record<string, number>>({}); // oldest message id we have fetched, per room
   const hasMoreRef = useRef<Record<string, boolean>>({});
   const loadingRef = useRef(new Set<string>());
@@ -112,6 +140,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const roomsChangedRef = useRef(onRoomsChanged);
   useEffect(() => {
     messagesRef.current = messagesByRoom;
+    pendingRef.current = pending;
     activeRef.current = activeRoomId;
     userIdRef.current = userId;
     expiredRef.current = onSessionExpired;
@@ -168,6 +197,44 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       );
     }
   }, []);
+
+  // The ticket's message is confirmed (or given up on): stop its "no answer" timer.
+  const stopTimer = useCallback((clientId: string) => {
+    clearTimeout(sendTimers.current.get(clientId));
+    sendTimers.current.delete(clientId);
+  }, []);
+
+  const failPending = useCallback(
+    (clientId: string, error: string) => {
+      stopTimer(clientId);
+      setPending((prev) => prev.map((p) => (p.clientId === clientId ? { ...p, status: "failed", error } : p)));
+    },
+    [stopTimer],
+  );
+
+  // Put one pending message on the wire and start waiting for its confirmation. False = line is down.
+  const dispatchPending = useCallback(
+    (p: Pending): boolean => {
+      const ws = socketRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(
+        JSON.stringify({
+          type: "send",
+          roomId: p.roomId,
+          content: p.content,
+          clientId: p.clientId,
+          ...(p.replyTo !== undefined ? { replyTo: p.replyTo } : {}),
+        }),
+      );
+      stopTimer(p.clientId);
+      sendTimers.current.set(
+        p.clientId,
+        setTimeout(() => failPending(p.clientId, "Not delivered"), SEND_TIMEOUT_MS),
+      );
+      return true;
+    },
+    [failPending, stopTimer],
+  );
 
   // Ask to join every room we haven't joined yet on this connection.
   const joinPending = useCallback(() => {
@@ -230,6 +297,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   // Drop everything we hold for a room (used when a room is removed, or I delete a DM from my list).
   const forgetRoom = useCallback((roomId: string) => {
     joinedRef.current.delete(roomId);
+    setPending((prev) => prev.filter((p) => p.roomId !== roomId));
     delete reportedRef.current[roomId];
     delete deliveredRef.current[roomId];
     setReceipts((prev) => {
@@ -274,6 +342,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
 
   useEffect(() => {
     const typingTimersMap = typingTimers.current; // same Map for the whole life of the hook
+    const sendTimersMap = sendTimers.current;
     let stopped = false; // true once we deliberately leave (unmount or login expired)
     let attempt = 0;
     let hasOpenedBefore = false;
@@ -296,6 +365,18 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
         // After a RECONNECT we may have missed "you were added" notes while offline: re-read the list.
         if (hasOpenedBefore) roomsChangedRef.current();
         hasOpenedBefore = true;
+        // Messages that were cut off by the drop: send them again. Safe, because the same ticket
+        // can never be saved twice.
+        const now = Date.now();
+        const again = pendingRef.current.filter(
+          (p) => p.status === "failed" && p.error === LINE_LOST && now - Date.parse(p.createdAt) < AUTO_RESEND_MAX_AGE_MS,
+        );
+        const sent = again.filter((p) => dispatchPending(p)).map((p) => p.clientId);
+        if (sent.length > 0) {
+          setPending((prev) =>
+            prev.map((p) => (sent.includes(p.clientId) ? { ...p, status: "sending", error: undefined } : p)),
+          );
+        }
       };
 
       ws.onmessage = (event) => {
@@ -315,6 +396,11 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
             break;
           case "message": {
             const m = msg.message;
+            if (msg.clientId) {
+              // My own send came back: the real message replaces the "sending..." one.
+              stopTimer(msg.clientId);
+              setPending((prev) => (prev.some((p) => p.clientId === msg.clientId) ? prev.filter((p) => p.clientId !== msg.clientId) : prev));
+            }
             setTyper(m.roomId, m.userId, null); // they sent it: they're no longer "typing"
             setMessagesByRoom((prev) => ({ ...prev, [m.roomId]: mergeById(prev[m.roomId] ?? [], [m]) }));
             // Someone else spoke in a room we're not looking at (or this tab is hidden): add a badge.
@@ -357,7 +443,9 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
             break;
           }
           case "error":
-            showNotice(msg.message);
+            // An error about one of MY sends belongs on that message ("Not sent. Retry"), not in a banner.
+            if (msg.clientId && pendingRef.current.some((p) => p.clientId === msg.clientId)) failPending(msg.clientId, msg.message);
+            else showNotice(msg.message);
             break;
         }
       };
@@ -365,6 +453,9 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       ws.onclose = () => {
         if (stopped) return;
         setTyping({}); // we can't hear anyone now: don't leave stale "typing" lines up
+        // Sends that never got an answer are in doubt now: mark them (they go out again on reconnect).
+        for (const p of pendingRef.current) if (p.status === "sending") stopTimer(p.clientId);
+        setPending((prev) => prev.map((p) => (p.status === "sending" ? { ...p, status: "failed", error: LINE_LOST } : p)));
         setStatus("reconnecting");
         retryTimer = setTimeout(connect, retryDelay(attempt++));
 
@@ -390,18 +481,54 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       clearTimeout(noticeTimer.current);
       for (const timer of typingTimersMap.values()) clearTimeout(timer);
       typingTimersMap.clear();
+      for (const timer of sendTimersMap.values()) clearTimeout(timer);
+      sendTimersMap.clear();
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt, setTyper]);
+  }, [joinPending, showNotice, forgetRoom, applyMessage, mergeReceipt, setTyper, dispatchPending, failPending, stopTimer]);
 
   // Returns false if the line is down, so the caller can keep the text the user typed.
-  const send = useCallback((roomId: string, content: string, replyTo?: number): boolean => {
-    const ws = socketRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: "send", roomId, content, ...(replyTo !== undefined ? { replyTo } : {}) }));
-    return true;
-  }, []);
+  // Otherwise the message shows up at once as "sending..." and is replaced by the real one.
+  const send = useCallback(
+    (roomId: string, content: string, replyTo?: number): boolean => {
+      const ws = socketRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      const p: Pending = {
+        clientId: newTicket(),
+        roomId,
+        content,
+        replyTo,
+        createdAt: new Date().toISOString(),
+        status: "sending",
+      };
+      setPending((prev) => [...prev, p]);
+      return dispatchPending(p);
+    },
+    [dispatchPending],
+  );
+
+  // "Not sent. Retry": same ticket, so if it WAS saved after all, it is not posted twice.
+  const retry = useCallback(
+    (clientId: string) => {
+      const p = pendingRef.current.find((x) => x.clientId === clientId);
+      if (!p) return;
+      if (!dispatchPending(p)) {
+        showNotice("You are offline. Try again when the connection is back.");
+        return;
+      }
+      setPending((prev) => prev.map((x) => (x.clientId === clientId ? { ...x, status: "sending", error: undefined } : x)));
+    },
+    [dispatchPending, showNotice],
+  );
+
+  const discard = useCallback(
+    (clientId: string) => {
+      stopTimer(clientId);
+      setPending((prev) => prev.filter((p) => p.clientId !== clientId));
+    },
+    [stopTimer],
+  );
 
   // The oldest message id we hold for a room (Infinity = we hold nothing yet).
   const oldestLoaded = useCallback(
@@ -523,7 +650,10 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     ensureLoaded,
     status,
     notice,
+    pending,
     send,
+    retry,
+    discard,
     sendTyping,
     markRead,
     forgetRoom,
