@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { messageReactions, messages, roomMembers, users } from "../db/schema.js";
@@ -222,6 +222,34 @@ export async function unhideRoom(roomId: string): Promise<string[]> {
     .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.hidden, true)))
     .returning({ userId: roomMembers.userId });
   return rows.map((r) => r.userId);
+}
+
+// The point where this person last deleted the chat (0 = never): older messages are not theirs to see.
+async function clearedBeforeFor(roomId: string, userId: string): Promise<number> {
+  const rows = await db
+    .select({ clearedBeforeId: roomMembers.clearedBeforeId })
+    .from(roomMembers)
+    .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId)))
+    .limit(1);
+  return rows[0]?.clearedBeforeId ?? 0;
+}
+
+// One page of OLDER history: up to `limit` messages with an id below `beforeId`, oldest-first, plus
+// whether even older ones exist. Paging by "older than id N" (not "page 3") stays correct while new
+// messages keep arriving.
+export async function olderMessages(
+  roomId: string,
+  userId: string,
+  beforeId: number,
+  limit = HISTORY_LIMIT,
+): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+  const clearedBefore = await clearedBeforeFor(roomId, userId);
+  const rows = await selectMessages()
+    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore), lt(messages.id, beforeId)))
+    .orderBy(desc(messages.id))
+    .limit(limit + 1); // one extra row only to learn "is there more?"
+  const hasMore = rows.length > limit;
+  return { messages: await toChatMessages(rows.slice(0, limit).reverse()), hasMore };
 }
 
 // Newest N messages THIS PERSON may see, returned oldest-first so a screen can render them top to

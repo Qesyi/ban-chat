@@ -8,7 +8,7 @@ import { validationError } from "../http-errors.js";
 import { MAX_MESSAGE_LENGTH } from "../ws/messages.js";
 import { roomTopic, type RoomBus } from "./bus.js";
 import { REACTION_EMOJIS } from "./reactions.js";
-import { isMember, loadMessage, resolveMentions } from "./service.js";
+import { isMember, loadMessage, olderMessages, resolveMentions } from "./service.js";
 
 // How long after sending an author may still edit (like WhatsApp). Deleting has no time limit.
 export const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -47,6 +47,27 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
       .limit(1);
     return rows[0];
   };
+
+  // ---------- OLDER HISTORY ----------
+  // "Give me the messages before id N." `limit` defaults to a screenful (50); the client asks for
+  // more (up to 1000) only when jumping to an old message, so the list stays gap-free.
+  app.get("/rooms/:id/messages", { preHandler: requireAuth }, async (request, reply) => {
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    if (!params.success) return reply.status(400).send(validationError(params.error.issues));
+    const query = z
+      .object({
+        before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+        limit: z.coerce.number().int().min(1).max(1000).default(50),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.status(400).send(validationError(query.error.issues));
+
+    // Outsiders get 404, same as everywhere.
+    if (!(await isMember(params.data.id, request.user.sub))) {
+      return reply.status(404).send({ error: "Room not found" });
+    }
+    return olderMessages(params.data.id, request.user.sub, query.data.before, query.data.limit);
+  });
 
   // ---------- EDIT MY MESSAGE ----------
   app.patch("/rooms/:id/messages/:messageId", { preHandler: requireAuth }, async (request, reply) => {

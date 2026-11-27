@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText, type Member, type Room, type User } from "./api.ts";
 import type { ChatMessage } from "./types.ts";
@@ -37,6 +37,12 @@ export default function ChatRoom({
   typingNames,
   presence,
   onTyping,
+  hasMore,
+  loadingOlder,
+  onLoadOlder,
+  onEnsureLoaded,
+  jumpToId,
+  onJumpHandled,
   status,
   notice,
   onSend,
@@ -62,6 +68,12 @@ export default function ChatRoom({
   typingNames: string[]; // who else is typing in this room right now
   presence: Presence | undefined; // DMs: the other person's online / last seen (undefined = show nothing)
   onTyping: () => void; // "I'm typing": the screen sends it at most every few seconds
+  hasMore: boolean; // older messages exist on the server that we haven't loaded
+  loadingOlder: boolean;
+  onLoadOlder: () => void;
+  onEnsureLoaded: (messageId: number) => Promise<boolean>; // load history until this message is here
+  jumpToId: number | null; // a search result asked us to scroll to this message
+  onJumpHandled: () => void;
   status: ConnectionStatus;
   notice: string | null;
   onSend: (content: string, replyTo?: number) => boolean;
@@ -88,6 +100,11 @@ export default function ChatRoom({
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [memberNames, setMemberNames] = useState<string[] | null>(null); // for @-suggestions, loaded on first "@"
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Remembers how the list looked after the last render, to keep the view steady when older
+  // messages are added ABOVE it (otherwise the screen would jump to the top).
+  const lastLayout = useRef<{ firstId: number | undefined; height: number }>({ firstId: undefined, height: 0 });
+  const userScrolling = useRef(false); // set by wheel/touch, so we don't auto-load during our own scrolling
 
   // Keep the newest message in view: only when a NEW message arrives (not when someone reacts to or
   // edits an old one, which would yank the screen away from what you are reading).
@@ -95,6 +112,17 @@ export default function ChatRoom({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [lastId]);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const firstId = messages[0]?.id;
+    const last = lastLayout.current;
+    if (last.firstId !== undefined && firstId !== undefined && firstId < last.firstId) {
+      el.scrollTop += el.scrollHeight - last.height; // older messages were added above: stay where we were
+    }
+    lastLayout.current = { firstId, height: el.scrollHeight };
+  });
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -128,13 +156,31 @@ export default function ChatRoom({
   const pickSuggestion = (name: string) => setDraft((d) => d.replace(/@([a-z0-9_]*)$/i, `@${name} `));
 
   // Scroll to the original of a reply, and flash it so the eye finds it.
-  const jumpTo = (messageId: number) => {
-    const el = document.getElementById(`msg-${messageId}`);
-    if (!el) return; // it is older than what is loaded
+  const jumpTo = async (messageId: number) => {
+    let el = document.getElementById(`msg-${messageId}`);
+    if (!el) {
+      // Older than what is loaded: fetch history until it is here, then wait for it to be drawn.
+      if (!(await onEnsureLoaded(messageId))) return;
+      for (let i = 0; i < 20 && !el; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        el = document.getElementById(`msg-${messageId}`);
+      }
+      if (!el) return;
+    }
     el.scrollIntoView({ behavior: "smooth", block: "center" });
     el.classList.add("ring-4", "ring-amber-400");
     setTimeout(() => el.classList.remove("ring-4", "ring-amber-400"), 1500);
   };
+
+  // A search result sent us here: scroll to that message once the room's messages are on screen.
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    if (jumpToId === null || !hasMessages) return;
+    void jumpTo(jumpToId);
+    onJumpHandled();
+    // jumpTo and onJumpHandled change every render; this must run once per request
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpToId, hasMessages]);
 
   // What a reply points at. Prefer the original if it is on screen (so edits/deletes show live);
   // otherwise use the preview the server sent.
@@ -270,7 +316,27 @@ export default function ChatRoom({
         </div>
       )}
 
-      <div className="flex-1 space-y-2 overflow-y-auto p-4">
+      <div
+        ref={scrollRef}
+        onWheel={() => (userScrolling.current = true)}
+        onTouchMove={() => (userScrolling.current = true)}
+        onScroll={(e) => {
+          // Scrolled to the top by the user: bring in the next page of history.
+          if (userScrolling.current && e.currentTarget.scrollTop < 80 && hasMore && !loadingOlder) onLoadOlder();
+        }}
+        className="flex-1 space-y-2 overflow-y-auto p-4"
+      >
+        {hasMore && (
+          <div className="text-center">
+            <button
+              onClick={onLoadOlder}
+              disabled={loadingOlder}
+              className="rounded-full bg-zinc-100 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-200 disabled:opacity-60 dark:bg-zinc-800 dark:text-zinc-300"
+            >
+              {loadingOlder ? "Loading…" : "Load earlier messages"}
+            </button>
+          </div>
+        )}
         {messages.length === 0 && (
           <p className="text-center text-sm text-zinc-500">No messages yet. Say hello!</p>
         )}

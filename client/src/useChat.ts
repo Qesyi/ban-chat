@@ -10,6 +10,9 @@ export type Receipt = { delivered: number; read: number };
 // Is this person online right now? If not, when were they last seen (null = unknown / hidden).
 export type Presence = { online: boolean; lastSeen: string | null };
 
+// The server sends this many messages when we join a room. Fewer than that = nothing older exists.
+const HISTORY_PAGE = 50;
+
 // How long "X is typing…" stays up after the last sign of typing (the sender repeats every ~3 s).
 const TYPING_SHOWN_MS = 5000;
 // We send at most one "typing" note per room in this time.
@@ -75,6 +78,9 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const [typing, setTyping] = useState<Record<string, Record<string, string>>>({});
   // Online / last seen per person (user id), for the people I have a DM with.
   const [presence, setPresence] = useState<Record<string, Presence>>({});
+  // Is there older history on the server that we haven't loaded? (Per room; unknown until we join.)
+  const [hasMore, setHasMore] = useState<Record<string, boolean>>({});
+  const [loadingOlder, setLoadingOlder] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -83,6 +89,11 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   // One expiry timer per (room, person) typing note, and when I last sent my own typing note.
   const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const lastTypingSent = useRef<Record<string, number>>({});
+  // Paging bookkeeping (refs, because a loop that loads several pages needs the newest values at once).
+  const messagesRef = useRef<Record<string, ChatMessage[]>>({});
+  const oldestRef = useRef<Record<string, number>>({}); // oldest message id we have fetched, per room
+  const hasMoreRef = useRef<Record<string, boolean>>({});
+  const loadingRef = useRef(new Set<string>());
   // Rooms we've already asked THIS connection to join (cleared on every new connection).
   const joinedRef = useRef(new Set<string>());
   // Is this tab on screen right now? Messages only count as READ while it is.
@@ -100,6 +111,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   const expiredRef = useRef(onSessionExpired);
   const roomsChangedRef = useRef(onRoomsChanged);
   useEffect(() => {
+    messagesRef.current = messagesByRoom;
     activeRef.current = activeRoomId;
     userIdRef.current = userId;
     expiredRef.current = onSessionExpired;
@@ -235,6 +247,14 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
       delete next[roomId];
       return next;
     });
+    delete oldestRef.current[roomId];
+    delete hasMoreRef.current[roomId];
+    setHasMore((prev) => {
+      if (!(roomId in prev)) return prev;
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
     setTyping((prev) => {
       if (!(roomId in prev)) return prev;
       const next = { ...prev };
@@ -283,6 +303,11 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
         if (!msg) return;
         switch (msg.type) {
           case "joined":
+            // Only the FIRST join decides "is there more?" (after a reconnect we may already have loaded older pages).
+            if (!(msg.roomId in hasMoreRef.current)) {
+              hasMoreRef.current[msg.roomId] = msg.history.length >= HISTORY_PAGE;
+              setHasMore((prev) => ({ ...prev, [msg.roomId]: msg.history.length >= HISTORY_PAGE }));
+            }
             setMessagesByRoom((prev) => ({
               ...prev,
               [msg.roomId]: mergeById(prev[msg.roomId] ?? [], msg.history),
@@ -378,6 +403,61 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     return true;
   }, []);
 
+  // The oldest message id we hold for a room (Infinity = we hold nothing yet).
+  const oldestLoaded = useCallback(
+    (roomId: string) =>
+      Math.min(messagesRef.current[roomId]?.[0]?.id ?? Infinity, oldestRef.current[roomId] ?? Infinity),
+    [],
+  );
+
+  // Load the page of history before what we already have. Returns false if nothing was loaded.
+  const loadOlder = useCallback(
+    async (roomId: string, limit?: number): Promise<boolean> => {
+      if (loadingRef.current.has(roomId)) return false;
+      const before = Math.min(
+        messagesRef.current[roomId]?.[0]?.id ?? Infinity,
+        oldestRef.current[roomId] ?? Infinity,
+      );
+      if (!Number.isFinite(before)) return false;
+      loadingRef.current.add(roomId);
+      setLoadingOlder(roomId);
+      try {
+        const res = await api.olderMessages(roomId, before, limit);
+        const first = res.messages[0];
+        if (first) oldestRef.current[roomId] = Math.min(before, first.id);
+        hasMoreRef.current[roomId] = res.hasMore;
+        setHasMore((prev) => ({ ...prev, [roomId]: res.hasMore }));
+        setMessagesByRoom((prev) => ({ ...prev, [roomId]: mergeById(prev[roomId] ?? [], res.messages) }));
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) expiredRef.current();
+        else showNotice("Could not load earlier messages.");
+        return false;
+      } finally {
+        loadingRef.current.delete(roomId);
+        setLoadingOlder((cur) => (cur === roomId ? null : cur));
+      }
+    },
+    [showNotice],
+  );
+
+  // Make sure message N is loaded (for "jump to the original" and search results), by loading older
+  // pages until we reach it. Pages are contiguous, so the list never has holes. Returns false if the
+  // message can't be found (deleted, before my cleared point, or very far back).
+  const ensureLoaded = useCallback(
+    async (roomId: string, messageId: number): Promise<boolean> => {
+      for (let i = 0; i < 4; i++) {
+        if (oldestLoaded(roomId) <= messageId) return true;
+        if (hasMoreRef.current[roomId] === false) break;
+        if (!(await loadOlder(roomId, 1000))) return false;
+      }
+      if (oldestLoaded(roomId) <= messageId) return true;
+      showNotice("Could not find that message (it may be deleted or too far back).");
+      return false;
+    },
+    [loadOlder, oldestLoaded, showNotice],
+  );
+
   // "I'm typing in this room": tell the others, at most once every few seconds. Best effort.
   const sendTyping = useCallback((roomId: string) => {
     const ws = socketRef.current;
@@ -437,6 +517,10 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
     receipts,
     typing,
     presence,
+    hasMore,
+    loadingOlder,
+    loadOlder,
+    ensureLoaded,
     status,
     notice,
     send,

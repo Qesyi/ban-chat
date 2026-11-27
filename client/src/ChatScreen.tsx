@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, roomLabel, type Room, type User } from "./api.ts";
+import { api, ApiError, roomLabel, type Room, type SearchResult, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
 import ChatRoom from "./ChatRoom.tsx";
 import ProfilePanel from "./ProfilePanel.tsx";
@@ -23,6 +23,8 @@ export default function ChatScreen({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  // A search result was clicked: scroll to this message once its room is open.
+  const [pendingJump, setPendingJump] = useState<{ roomId: string; messageId: number } | null>(null);
   // useChat is created AFTER refreshRooms (it needs it), so refreshRooms reaches useChat's
   // "use the server's unread counts and ticks" function through this box, filled in below.
   const seedRef = useRef<(list: Room[]) => void>(() => undefined);
@@ -60,6 +62,10 @@ export default function ChatScreen({
     receipts,
     typing,
     presence,
+    hasMore,
+    loadingOlder,
+    loadOlder,
+    ensureLoaded,
     status,
     notice,
     send,
@@ -105,6 +111,14 @@ export default function ChatScreen({
     [markRead],
   );
 
+  const openResult = useCallback(
+    (result: SearchResult) => {
+      openRoom(result.roomId);
+      setPendingJump({ roomId: result.roomId, messageId: result.messageId });
+    },
+    [openRoom],
+  );
+
   // Wraps any request: if our login expired, go to the login screen; otherwise let the
   // caller show the error.
   const guard = useCallback(
@@ -118,6 +132,8 @@ export default function ChatScreen({
     },
     [onSessionExpired],
   );
+
+  const search = useCallback((q: string) => guard(() => api.search(q)), [guard]);
 
   const createGroup = async (name: string) => {
     const room = await guard(() => api.createRoom(name));
@@ -189,6 +205,8 @@ export default function ChatScreen({
             onSelect={openRoom}
             onCreateGroup={createGroup}
             onOpenDm={openDm}
+            onSearch={search}
+            onOpenResult={openResult}
           />
           {activeRoom ? (
             // key = room id: switching rooms starts with a fresh draft box
@@ -205,6 +223,12 @@ export default function ChatScreen({
                 user.showPresence && activeRoom.otherUserId ? presence[activeRoom.otherUserId] : undefined
               }
               onTyping={() => sendTyping(activeRoom.id)}
+              hasMore={hasMore[activeRoom.id] ?? false}
+              loadingOlder={loadingOlder === activeRoom.id}
+              onLoadOlder={() => void loadOlder(activeRoom.id)}
+              onEnsureLoaded={(messageId) => ensureLoaded(activeRoom.id, messageId)}
+              jumpToId={pendingJump?.roomId === activeRoom.id ? pendingJump.messageId : null}
+              onJumpHandled={() => setPendingJump(null)}
               status={status}
               notice={notice}
               onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}

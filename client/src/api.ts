@@ -29,6 +29,19 @@ export type Room = {
   isSystem: boolean;
 };
 
+// One hit from searching my chats.
+export type SearchResult = {
+  messageId: number;
+  roomId: string;
+  roomType: "group" | "direct";
+  roomName: string | null;
+  otherUsername: string | null; // DMs: the person on the other side
+  userId: string;
+  username: string; // who wrote it
+  snippet: string;
+  createdAt: string;
+};
+
 export type MemberRole = "owner" | "admin" | "member";
 export type Member = { id: string; username: string; about: string; role: MemberRole; isOwner: boolean };
 
@@ -96,6 +109,13 @@ export const api = {
     request<{ room: { id: string } }>("/rooms", { method: "POST", body: { name } }).then((r) => r.room),
   openDm: (username: string) =>
     request<{ room: { id: string } }>("/dms", { method: "POST", body: { username } }).then((r) => r.room),
+  // Messages older than `before` (a message id). `limit` defaults to 50 on the server.
+  olderMessages: (roomId: string, before: number, limit?: number) =>
+    request<{ messages: ChatMessage[]; hasMore: boolean }>(
+      `/rooms/${roomId}/messages?before=${before}${limit ? `&limit=${limit}` : ""}`,
+    ),
+  search: (q: string) =>
+    request<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(q)}`).then((r) => r.results),
   members: (roomId: string) =>
     request<{ members: Member[] }>(`/rooms/${roomId}/members`).then((r) => r.members),
   // Leaving = removing yourself.
