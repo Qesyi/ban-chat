@@ -6,8 +6,16 @@ const inputClass =
   "w-full rounded-xl bg-fill px-3.5 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent";
 const labelClass = "block space-y-1.5 text-xs font-medium text-ink-2";
 
-export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+export default function AuthScreen({
+  onAuthenticated,
+  initialMode = "login",
+  onBack,
+}: {
+  onAuthenticated: (user: User) => void;
+  initialMode?: "login" | "register";
+  onBack?: () => void; // back to the landing page
+}) {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -43,14 +51,19 @@ export default function AuthScreen({ onAuthenticated }: { onAuthenticated: (user
   };
 
   return (
-    <div className="flex h-full items-center justify-center bg-canvas p-4">
+    <div className="relative flex h-full items-center justify-center bg-canvas p-4">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="absolute left-4 top-4 rounded-full px-3 py-1.5 text-sm font-medium text-ink-2 hover:bg-fill hover:text-ink"
+        >
+          ← Back
+        </button>
+      )}
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-3xl bg-surface p-7 shadow-xl ring-1 ring-line">
         <div className="flex flex-col items-center gap-3 pb-1 text-center">
-          <div className="flex size-14 items-center justify-center rounded-2xl bg-accent text-on-accent shadow-md">
-            <svg viewBox="0 0 24 24" className="size-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12Z" />
-            </svg>
-          </div>
+          <img src="/brand/logo-mark.png" alt="BorakApaNi?!" width={56} height={56} className="size-14 rounded-2xl shadow-md" />
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
             {mode === "login" ? "Welcome back" : "Create your account"}
           </h1>

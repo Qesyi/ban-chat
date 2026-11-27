@@ -201,6 +201,35 @@ body {
   animation: fade-in 180ms ease-out;
 }
 
+/* Landing page: slow drifting colour blobs and floating chips. */
+@keyframes drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -28px, 0) scale(1.08);
+  }
+}
+@utility animate-drift {
+  animation: drift 14s ease-in-out infinite;
+}
+@utility animate-drift-slow {
+  animation: drift 22s ease-in-out infinite reverse;
+}
+@keyframes bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+@utility animate-bob {
+  animation: bob 5s ease-in-out infinite;
+}
+
 /* People who ask their system for less motion get none. */
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type User } from "./api.ts";
 import AuthScreen from "./AuthScreen.tsx";
 import ChatScreen from "./ChatScreen.tsx";
+import Landing from "./Landing.tsx";
 
 type Session = { status: "loading" } | { status: "anonymous" } | { status: "authenticated"; user: User };
 
 export default function App() {
   const [session, setSession] = useState<Session>({ status: "loading" });
+  // Logged-out visitors see the landing page first; its buttons lead to the login / signup form.
+  const [view, setView] = useState<"landing" | "login" | "register">("landing");
 
   // On page load: are we already logged in? (The cookie answers that.)
   useEffect(() => {
@@ -33,7 +36,15 @@ export default function App() {
       </div>;
   }
   if (session.status === "anonymous") {
-    return <AuthScreen onAuthenticated={(user) => setSession({ status: "authenticated", user })} />;
+    if (view === "landing") return <Landing onStart={setView} />;
+    return (
+      <AuthScreen
+        key={view}
+        initialMode={view}
+        onBack={() => setView("landing")}
+        onAuthenticated={(user) => setSession({ status: "authenticated", user })}
+      />
+    );
   }
   return (
     <ChatScreen
