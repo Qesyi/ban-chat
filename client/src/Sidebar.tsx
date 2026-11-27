@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { roomLabel, type Person, type Room, type SearchResult, type User } from "./api.ts";
 import Avatar from "./Avatar.tsx";
 
@@ -118,6 +118,27 @@ export default function Sidebar({
   const nothingFound =
     !waiting && matchingChats.length === 0 && peopleToShow.length === 0 && (current?.hits.length ?? 0) === 0;
   const sectionTitle = "px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-ink-3";
+
+  // Rows glide to their new place when the order changes (a chat that just got a message jumps to the
+  // top). "FLIP": remember where each row was, see where it is now, start it at the OLD spot with
+  // a transform, then let it transition to the new one.
+  const rowNodes = useRef(new Map<string, HTMLLIElement>());
+  const rowTops = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    if (rowNodes.current.size === 0) rowTops.current.clear(); // the list was hidden (searching)
+    rowNodes.current.forEach((el, id) => {
+      const top = el.offsetTop;
+      const before = rowTops.current.get(id);
+      if (before !== undefined && before !== top) {
+        el.style.transition = "none";
+        el.style.transform = `translateY(${before - top}px)`;
+        void el.offsetHeight; // force the browser to apply the starting position
+        el.style.transition = "transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+        el.style.transform = "";
+      }
+      rowTops.current.set(id, top);
+    });
+  });
 
   return (
     <aside
@@ -281,7 +302,13 @@ export default function Sidebar({
             const label = roomLabel(room);
             const preview = previews[room.id];
             return (
-              <li key={room.id}>
+              <li
+                key={room.id}
+                ref={(el) => {
+                  if (el) rowNodes.current.set(room.id, el);
+                  else rowNodes.current.delete(room.id);
+                }}
+              >
                 <button
                   onClick={() => onSelect(room.id)}
                   aria-current={active ? "true" : undefined}

@@ -331,6 +331,13 @@ export default function ChatRoom({
             }
           >
             {subtitle.text}
+            {subtitle.tone === "typing" && (
+              <span className="ml-1 inline-flex gap-0.5 align-middle" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <span key={i} className="typing-dot" style={{ animationDelay: `${i * 0.16}s` }} />
+                ))}
+              </span>
+            )}
           </p>
         )}
       </div>

@@ -21,7 +21,7 @@ export default function PendingBubble({
     <div className={"flex flex-col items-end " + (startsGroup ? "mt-3" : "mt-0.5")}>
       <div
         className={
-          "max-w-[min(78%,34rem)] rounded-[1.25rem] rounded-br-md bg-bubble-out px-3.5 py-2 text-[15px] leading-snug text-on-accent " +
+          "animate-pop origin-bottom-right max-w-[min(78%,34rem)] rounded-[1.25rem] rounded-br-md bubble-out px-3.5 py-2 text-[15px] leading-snug text-on-accent " +
           (failed ? "opacity-60" : "opacity-70")
         }
       >

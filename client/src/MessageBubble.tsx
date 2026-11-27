@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText } from "./api.ts";
+import { isEmojiOnly } from "./format.ts";
 import MessageMenu from "./MessageMenu.tsx";
 import { MENU_WIDTH, menuHeight } from "./messageMenuLayout.ts";
 import type { ChatMessage } from "./types.ts";
@@ -80,6 +81,9 @@ export default function MessageBubble({
   const [error, setError] = useState<string | null>(null);
 
   const deleted = message.deletedAt !== null;
+  // Someone else's message that has just arrived pops in. Decided once, when the bubble first appears,
+  // so old history never animates. (My own messages already popped in as a "Sending…" bubble.)
+  const [fresh] = useState(() => Date.now() - new Date(message.createdAt).getTime() < 4000);
   const myReaction = message.reactions.find((r) => r.users.includes(meId))?.emoji ?? null;
 
   // Is the 15-minute edit window still open? Worked out once when the bubble first appears, then a
@@ -145,6 +149,8 @@ export default function MessageBubble({
     setMenu({ top, left });
   };
   const showMeta = endsGroup || (message.editedAt && !deleted);
+  // 1 to 3 emoji and nothing else: big, no bubble.
+  const jumbo = !deleted && !editing && !quote && isEmojiOnly(message.content);
 
   return (
     <div
@@ -187,10 +193,13 @@ export default function MessageBubble({
           }}
           title={new Date(message.createdAt).toLocaleString()}
           className={
-            "rounded-[1.25rem] px-3.5 py-2 text-[15px] leading-snug transition-shadow " +
-            corners +
-            " " +
-            (mine ? "bg-bubble-out text-on-accent" : "bg-bubble-in text-ink")
+            (fresh && !mine ? "animate-pop origin-bottom-left " : "") +
+            (jumbo
+              ? "px-1 text-5xl leading-tight text-ink"
+              : "rounded-[1.25rem] px-3.5 py-2 text-[15px] leading-snug transition-shadow " +
+                corners +
+                " " +
+                (mine ? "bubble-out text-on-accent" : "bg-bubble-in text-ink"))
           }
         >
           {showName && (
@@ -278,7 +287,7 @@ export default function MessageBubble({
               {tick && endsGroup && (
                 <span
                   aria-label={tick === "sent" ? "Sent" : tick === "delivered" ? "Delivered" : "Read"}
-                  className={tick === "read" ? "font-bold text-[#9fe8ff]" : "opacity-60"}
+                  className={tick === "read" ? (jumbo ? "font-bold text-accent" : "font-bold text-[#9fe8ff]") : "opacity-60"}
                 >
                   {tick === "sent" ? "✓" : "✓✓"}
                 </span>
@@ -297,7 +306,7 @@ export default function MessageBubble({
                 disabled={busy}
                 aria-label={`${r.emoji} ${r.users.length}`}
                 className={
-                  "rounded-full px-2 py-0.5 text-xs text-ink shadow-sm ring-1 " +
+                  "animate-pill rounded-full px-2 py-0.5 text-xs text-ink shadow-sm ring-1 " +
                   (r.users.includes(meId) ? "bg-accent-soft ring-accent" : "bg-surface ring-line")
                 }
               >

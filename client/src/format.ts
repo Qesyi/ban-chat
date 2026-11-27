@@ -9,3 +9,7 @@ export function lastSeenText(iso: string): string {
   if (seen.getTime() >= startOfToday.getTime() - dayMs) return `last seen yesterday at ${time}`;
   return `last seen ${seen.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
 }
+
+// A message made of only 1 to 3 emoji (nothing else): shown big, without a bubble, like iMessage.
+const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u;
+export const isEmojiOnly = (text: string) => EMOJI_ONLY.test(text.trim());
