@@ -142,6 +142,9 @@ export const messages = pgTable(
     // arrives twice (a retry after a dropped connection), the message is saved only once.
     // (Rows without a ticket never conflict: Postgres treats NULLs as different.)
     clientId: varchar("client_id", { length: 64 }),
+    // "Secret" message: only the people on its guest list (message_audience, allowed = true) may
+    // see it. false = a normal message that every member of the room sees.
+    restricted: boolean("restricted").notNull().default(false),
   },
   (t) => [
     uniqueIndex("messages_user_client_id_unique").on(t.userId, t.clientId),
@@ -163,6 +166,25 @@ export const messageReactions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     emoji: varchar("emoji", { length: 16 }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.messageId, t.userId] })],
+);
+
+// MESSAGE_AUDIENCE: the guest list of a SECRET message (messages.restricted = true).
+// One row per person who was in the room when it was sent: allowed = true (may see it) or
+// false (left out on purpose; this is what the "Hidden from Sam" label reads). Someone with NO
+// row (e.g. who joined the group later) is NOT allowed: the list is an allow-list, so a mistake
+// hides a message instead of leaking it.
+export const messageAudience = pgTable(
+  "message_audience",
+  {
+    messageId: bigint("message_id", { mode: "number" })
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    allowed: boolean("allowed").notNull(),
   },
   (t) => [primaryKey({ columns: [t.messageId, t.userId] })],
 );

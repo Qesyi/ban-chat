@@ -1,9 +1,26 @@
 import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
-import { messageReactions, messages, roomMembers, users } from "../db/schema.js";
+import { messageAudience, messageReactions, messages, roomMembers, rooms, users } from "../db/schema.js";
 
 export const HISTORY_LIMIT = 50;
+
+// THE BOUNCER for secret messages. A message is visible to `me` if it is a normal message, or if
+// I am on its guest list (message_audience, allowed = true). Someone with no row (for example a
+// person who joined the group later) is NOT on the list: a mistake hides, it never leaks.
+// EVERY query that hands messages to a person must include this; the leak tests check each door.
+export const visibleTo = (me: string) => sql`(
+  ${messages.restricted} = false
+  or exists (
+    select 1 from ${messageAudience}
+    where ${messageAudience.messageId} = ${messages.id}
+      and ${messageAudience.userId} = ${me}
+      and ${messageAudience.allowed} = true
+  )
+)`;
+
+// Who a secret message goes to / who was left out (both are people who were members when it was sent).
+export type Audience = { allowedIds: string[]; hiddenIds: string[] };
 
 // A small preview of the message being replied to. Built when the message is loaded, so an edit
 // or delete of the original shows up in later loads.
@@ -31,6 +48,9 @@ export type ChatMessage = {
   replyTo: ReplyPreview | null;
   mentions: string[]; // usernames mentioned in the text (members of the room)
   reactions: Reaction[];
+  // People this message was hidden from ("Hidden from Sam"). Empty for a normal message. Only
+  // people who may see the message ever receive it, so this tells nobody what they shouldn't know.
+  hiddenFrom: { id: string; username: string }[];
 };
 
 // The original message (for a reply) and its author: the same two tables again, under other names.
@@ -52,6 +72,7 @@ const messageColumns = {
   parentUsername: parentAuthor.username,
   parentContent: sql<string | null>`left(${parent.content}, 100)`,
   parentDeletedAt: parent.deletedAt,
+  restricted: messages.restricted,
 };
 
 type MessageRow = {
@@ -69,6 +90,7 @@ type MessageRow = {
   parentUsername: string | null;
   parentContent: string | null;
   parentDeletedAt: Date | null;
+  restricted: boolean;
 };
 
 // The same query shape everywhere: a message, its author, and (if it is a reply) the original.
@@ -96,6 +118,21 @@ async function toChatMessages(rows: MessageRow[]): Promise<ChatMessage[]> {
     byMessage.set(r.messageId, perEmoji);
   }
 
+  // For secret messages: who was left out (for the "Hidden from ..." label).
+  const secretIds = rows.filter((r) => r.restricted).map((r) => r.id);
+  const hiddenByMessage = new Map<number, { id: string; username: string }[]>();
+  if (secretIds.length > 0) {
+    const hiddenRows = await db
+      .select({ messageId: messageAudience.messageId, id: users.id, username: users.username })
+      .from(messageAudience)
+      .innerJoin(users, eq(users.id, messageAudience.userId))
+      .where(and(inArray(messageAudience.messageId, secretIds), eq(messageAudience.allowed, false)))
+      .orderBy(users.username);
+    for (const h of hiddenRows) {
+      hiddenByMessage.set(h.messageId, [...(hiddenByMessage.get(h.messageId) ?? []), { id: h.id, username: h.username }]);
+    }
+  }
+
   return rows.map((r) => ({
     id: r.id,
     roomId: r.roomId,
@@ -120,6 +157,7 @@ async function toChatMessages(rows: MessageRow[]): Promise<ChatMessage[]> {
       emoji,
       users: userIds,
     })),
+    hiddenFrom: hiddenByMessage.get(r.id) ?? [],
   }));
 }
 
@@ -141,14 +179,96 @@ export async function isMember(roomId: string, userId: string): Promise<boolean>
   return rows.length > 0;
 }
 
-// Does this message exist in this room? (A reply may only point at a message of the SAME room.)
-export async function replyTargetExists(roomId: string, messageId: number): Promise<boolean> {
+// The message a reply would point at: it must exist in THIS room and (if a viewer is given) be one
+// that person may see. Returns whether it is a secret message (replies to secrets inherit the guest list).
+export async function replyTarget(
+  roomId: string,
+  messageId: number,
+  viewerId?: string,
+): Promise<{ restricted: boolean } | undefined> {
   const rows = await db
-    .select({ id: messages.id })
+    .select({ restricted: messages.restricted })
     .from(messages)
-    .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
+    .where(
+      and(
+        eq(messages.id, messageId),
+        eq(messages.roomId, roomId),
+        viewerId === undefined ? undefined : visibleTo(viewerId),
+      ),
+    )
     .limit(1);
-  return rows.length > 0;
+  return rows[0];
+}
+
+// Does this message exist in this room?
+export async function replyTargetExists(roomId: string, messageId: number): Promise<boolean> {
+  return (await replyTarget(roomId, messageId)) !== undefined;
+}
+
+export async function listMemberIds(roomId: string): Promise<string[]> {
+  const rows = await db.select({ userId: roomMembers.userId }).from(roomMembers).where(eq(roomMembers.roomId, roomId));
+  return rows.map((r) => r.userId);
+}
+
+// Who may receive this message RIGHT NOW? null = everybody in the room (a normal message),
+// otherwise the guest list. Live delivery of edits, deletes and reactions uses this too.
+export async function getAudience(messageId: number): Promise<string[] | null> {
+  const m = await db.select({ restricted: messages.restricted }).from(messages).where(eq(messages.id, messageId)).limit(1);
+  if (!m[0]?.restricted) return null;
+  const rows = await db
+    .select({ userId: messageAudience.userId })
+    .from(messageAudience)
+    .where(and(eq(messageAudience.messageId, messageId), eq(messageAudience.allowed, true)));
+  return rows.map((r) => r.userId);
+}
+
+type AudienceResult =
+  | { ok: true; audience?: Audience } // no audience = a normal message
+  | { ok: false; code: "bad_audience" | "no_recipients"; message: string };
+
+// Work out the guest list for a new message. `hideFrom` is what the sender picked. A reply to a
+// secret message keeps that secret's guest list (it can only get SMALLER), so a quote can't leak it.
+export async function resolveAudience(input: {
+  roomId: string;
+  senderId: string;
+  hideFrom: string[];
+  replyTo?: { id: number; restricted: boolean };
+}): Promise<AudienceResult> {
+  const hide = [...new Set(input.hideFrom)];
+  const parentSecret = input.replyTo?.restricted === true;
+  if (hide.length === 0 && !parentSecret) return { ok: true };
+
+  const roomRows = await db.select({ type: rooms.type, isSystem: rooms.isSystem }).from(rooms).where(eq(rooms.id, input.roomId)).limit(1);
+  const room = roomRows[0];
+  if (!room || room.type !== "group" || room.isSystem) {
+    return { ok: false, code: "bad_audience", message: "Secret messages only work in normal groups" };
+  }
+
+  const members = await listMemberIds(input.roomId);
+  const memberSet = new Set(members);
+  if (hide.includes(input.senderId) || hide.some((id) => !memberSet.has(id))) {
+    return { ok: false, code: "bad_audience", message: "You can only hide a message from other members of this group" };
+  }
+
+  let base = members;
+  if (parentSecret && input.replyTo) {
+    const rows = await db
+      .select({ userId: messageAudience.userId })
+      .from(messageAudience)
+      .where(and(eq(messageAudience.messageId, input.replyTo.id), eq(messageAudience.allowed, true)));
+    const parentAllowed = new Set(rows.map((r) => r.userId));
+    base = members.filter((id) => parentAllowed.has(id));
+  }
+  const hideSet = new Set(hide);
+  const allowedIds = base.filter((id) => !hideSet.has(id));
+  if (!allowedIds.includes(input.senderId)) {
+    return { ok: false, code: "bad_audience", message: "You can't see the message you are replying to" };
+  }
+  if (allowedIds.length < 2) {
+    return { ok: false, code: "no_recipients", message: "A secret message needs at least one other person to receive it" };
+  }
+  const allowedSet = new Set(allowedIds);
+  return { ok: true, audience: { allowedIds, hiddenIds: members.filter((id) => !allowedSet.has(id)) } };
 }
 
 // "@name" in the text -> which of those names are really members of this room? Anything else
@@ -190,22 +310,37 @@ export async function saveMessage(input: {
   content: string;
   replyToId?: number;
   clientId?: string;
+  // Set = a SECRET message: only these people may see it (see resolveAudience).
+  audience?: Audience;
 }): Promise<ChatMessage> {
   const mentions = await resolveMentions(input.roomId, input.content);
-  const rows = await db
-    .insert(messages)
-    .values({
-      roomId: input.roomId,
-      userId: input.userId,
-      content: input.content,
-      replyToId: input.replyToId ?? null,
-      mentions,
-      clientId: input.clientId ?? null,
-    })
-    // The same ticket twice = the same message: do nothing, then hand back the one we have.
-    .onConflictDoNothing({ target: [messages.userId, messages.clientId] })
-    .returning({ id: messages.id, createdAt: messages.createdAt });
-  const row = rows[0];
+  const audience = input.audience;
+  // The message and its guest list are saved together or not at all (a secret with no guest
+  // list would be hidden from everybody, a guest list with no message would be junk).
+  const row = await db.transaction(async (tx) => {
+    const rows = await tx
+      .insert(messages)
+      .values({
+        roomId: input.roomId,
+        userId: input.userId,
+        content: input.content,
+        replyToId: input.replyToId ?? null,
+        mentions,
+        clientId: input.clientId ?? null,
+        restricted: audience !== undefined,
+      })
+      // The same ticket twice = the same message: do nothing, then hand back the one we have.
+      .onConflictDoNothing({ target: [messages.userId, messages.clientId] })
+      .returning({ id: messages.id, createdAt: messages.createdAt });
+    const inserted = rows[0];
+    if (inserted && audience) {
+      await tx.insert(messageAudience).values([
+        ...audience.allowedIds.map((userId) => ({ messageId: inserted.id, userId, allowed: true })),
+        ...audience.hiddenIds.map((userId) => ({ messageId: inserted.id, userId, allowed: false })),
+      ]);
+    }
+    return inserted;
+  });
   if (!row) {
     const existing = input.clientId ? await findByClientId(input.userId, input.clientId) : undefined;
     if (!existing) throw new Error("Insert returned no row");
@@ -213,7 +348,7 @@ export async function saveMessage(input: {
   }
 
   // A reply needs the original's preview, so load it back; a plain message is built directly.
-  if (input.replyToId !== undefined) {
+  if (input.replyToId !== undefined || audience) {
     const full = await loadMessage(input.roomId, row.id);
     if (full) return full;
   }
@@ -229,6 +364,7 @@ export async function saveMessage(input: {
     replyTo: null,
     mentions,
     reactions: [],
+    hiddenFrom: [],
   };
 }
 
@@ -264,7 +400,7 @@ export async function olderMessages(
 ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
   const clearedBefore = await clearedBeforeFor(roomId, userId);
   const rows = await selectMessages()
-    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore), lt(messages.id, beforeId)))
+    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore), lt(messages.id, beforeId), visibleTo(userId)))
     .orderBy(desc(messages.id))
     .limit(limit + 1); // one extra row only to learn "is there more?"
   const hasMore = rows.length > limit;
@@ -287,7 +423,7 @@ export async function recentMessages(
   const clearedBefore = markerRows[0]?.clearedBeforeId ?? 0;
 
   const rows = await selectMessages()
-    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore)))
+    .where(and(eq(messages.roomId, roomId), gt(messages.id, clearedBefore), visibleTo(userId)))
     .orderBy(desc(messages.id))
     .limit(limit);
   return toChatMessages(rows.reverse());

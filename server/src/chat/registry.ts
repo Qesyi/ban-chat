@@ -24,6 +24,16 @@ function removedRoomId(text: string): string | null {
   return null;
 }
 
+// A note from Redis as an object (or null if it isn't a JSON object).
+function parseNote(text: string): Record<string, unknown> | null {
+  try {
+    const note: unknown = JSON.parse(text);
+    return typeof note === "object" && note !== null && !Array.isArray(note) ? (note as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 // One registry PER APP (per server), not one global. That is what lets a test start two apps
 // in one process and treat them as two separate servers.
 //
@@ -52,6 +62,23 @@ export function createRegistry(bus: RoomBus) {
   bus.onMessage((topic, text) => {
     const sockets = listeners.get(topic);
     if (!sockets) return;
+
+    // SECRET messages (and their updates / typing hints) carry a guest list: "audience". Only
+    // those people's connections get it, and the list itself is removed before sending. Anything
+    // we can't read or match is dropped: for secrets, a mistake must hide, never leak.
+    if (topic.startsWith(ROOM_PREFIX) && text.includes('"audience"')) {
+      const note = parseNote(text);
+      if (note && Array.isArray(note.audience)) {
+        const allowed = new Set(note.audience.filter((id): id is string => typeof id === "string"));
+        const { audience: _list, ...publicNote } = note;
+        const out = JSON.stringify(publicNote);
+        for (const socket of sockets) {
+          const who = socketUser.get(socket);
+          if (who && allowed.has(who) && socket.readyState === socket.OPEN) socket.send(out);
+        }
+      }
+      return;
+    }
 
     // ...except that "you were removed from a room" is acted on RIGHT HERE, on the server. We
     // don't trust the browser to stop listening: we stop sending it that room's messages.

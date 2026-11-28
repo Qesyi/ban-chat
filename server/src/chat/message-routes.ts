@@ -8,7 +8,7 @@ import { validationError } from "../http-errors.js";
 import { MAX_MESSAGE_LENGTH } from "../ws/messages.js";
 import { roomTopic, type RoomBus } from "./bus.js";
 import { REACTION_EMOJIS } from "./reactions.js";
-import { isMember, loadMessage, olderMessages, resolveMentions } from "./service.js";
+import { getAudience, isMember, loadMessage, olderMessages, resolveMentions, visibleTo, type ChatMessage } from "./service.js";
 
 // How long after sending an author may still edit (like WhatsApp). Deleting has no time limit.
 export const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -24,9 +24,13 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   // Everyone in the room needs to see an edit or a delete, so it goes to the ROOM's topic (not
   // someone's personal mailbox). BEST EFFORT: the database already holds the truth, and anyone
   // who misses the note sees the right text the next time they load the room.
-  const publishUpdate = async (log: typeof app.log, roomId: string, message: unknown) => {
+  // A secret message's updates (edit, delete, reaction) go only to its guest list; if we can't
+  // find out who that is, nothing is published (the people it is meant for catch up on reload).
+  const publishUpdate = async (log: typeof app.log, roomId: string, message: ChatMessage | undefined) => {
+    if (!message) return;
     try {
-      await opts.bus.publish(roomTopic(roomId), { type: "message_updated", message });
+      const audience = await getAudience(message.id);
+      await opts.bus.publish(roomTopic(roomId), { type: "message_updated", message, ...(audience ? { audience } : {}) });
     } catch (err) {
       log.warn({ err }, "failed to publish message update");
     }
@@ -43,7 +47,8 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
         deletedAt: messages.deletedAt,
       })
       .from(messages)
-      .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId)))
+      // visibleTo: a message hidden from me is "not found" for me, same as one that doesn't exist.
+      .where(and(eq(messages.id, messageId), eq(messages.roomId, roomId), visibleTo(me)))
       .limit(1);
     return rows[0];
   };

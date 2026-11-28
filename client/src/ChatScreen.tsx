@@ -286,7 +286,7 @@ export default function ChatScreen({
               presence={
                 user.showPresence && activeRoom.otherUserId ? presence[activeRoom.otherUserId] : undefined
               }
-              onTyping={() => sendTyping(activeRoom.id)}
+              onTyping={(hideFrom) => sendTyping(activeRoom.id, hideFrom)}
               hasMore={hasMore[activeRoom.id] ?? false}
               loadingOlder={loadingOlder === activeRoom.id}
               onLoadOlder={() => void loadOlder(activeRoom.id)}
@@ -299,7 +299,7 @@ export default function ChatScreen({
               onRetry={retry}
               onDiscard={discard}
               unreadAtOpen={openUnread?.roomId === activeRoom.id ? openUnread.count : 0}
-              onSend={(content, replyTo) => send(activeRoom.id, content, replyTo)}
+              onSend={(content, replyTo, hideFrom) => send(activeRoom.id, content, replyTo, hideFrom)}
               onAddMember={(username) => guard(() => api.addMember(activeRoom.id, username))}
               onSearchPeople={people}
               onOpenContact={(id, username) => setContact({ id, username })}

@@ -12,8 +12,10 @@ import { PRESENCE_RENEW_MS, type Presence } from "../chat/presence.js";
 import {
   findByClientId,
   isMember,
+  listMemberIds,
   recentMessages,
-  replyTargetExists,
+  replyTarget,
+  resolveAudience,
   saveMessage,
   unhideRoom,
 } from "../chat/service.js";
@@ -110,11 +112,18 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             lastTyping.set(msg.roomId, now);
             if (!(await isMember(msg.roomId, user.id))) return;
             try {
+              // Writing a secret: only the people NOT hidden from it get to see "typing...".
+              let audience: string[] | undefined;
+              if (msg.hideFrom && msg.hideFrom.length > 0) {
+                const hide = new Set(msg.hideFrom);
+                audience = (await listMemberIds(msg.roomId)).filter((id) => id === user.id || !hide.has(id));
+              }
               await opts.bus.publish(roomTopic(msg.roomId), {
                 type: "typing",
                 roomId: msg.roomId,
                 userId: user.id,
                 username: user.username,
+                ...(audience ? { audience } : {}),
               });
             } catch (err) {
               request.log.warn({ err }, "failed to publish typing");
@@ -139,12 +148,25 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
               if (already) return send({ type: "message", message: already, clientId: msg.clientId });
             }
 
-            // A reply must point at a real message in THIS room.
-            if (msg.replyTo !== undefined && !(await replyTargetExists(msg.roomId, msg.replyTo))) {
+            // A reply must point at a real message in THIS room that you are allowed to see
+            // (a hidden message "does not exist" for the people it is hidden from).
+            const target = msg.replyTo === undefined ? undefined : await replyTarget(msg.roomId, msg.replyTo, user.id);
+            if (msg.replyTo !== undefined && !target) {
               return sendError("bad_reply", "The message you are replying to no longer exists", {
                 roomId: msg.roomId,
                 clientId: msg.clientId,
               });
+            }
+
+            // SECRET message? Work out the guest list (a reply to a secret keeps the same list).
+            const audience = await resolveAudience({
+              roomId: msg.roomId,
+              senderId: user.id,
+              hideFrom: msg.hideFrom ?? [],
+              replyTo: msg.replyTo !== undefined && target ? { id: msg.replyTo, restricted: target.restricted } : undefined,
+            });
+            if (!audience.ok) {
+              return sendError(audience.code, audience.message, { roomId: msg.roomId, clientId: msg.clientId });
             }
 
             // SAVE first. Only what is safely stored gets shown to anyone.
@@ -157,6 +179,7 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
                 content: msg.content,
                 replyToId: msg.replyTo,
                 clientId: msg.clientId,
+                audience: audience.audience,
               });
             } catch (err) {
               request.log.error({ err }, "failed to save message");
@@ -180,7 +203,13 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
             // ...THEN publish to Redis. Every server (including this one) delivers its own copy
             // to its own users, so there is exactly one delivery path.
             try {
-              await opts.bus.publish(roomTopic(msg.roomId), { type: "message", message: saved, clientId: msg.clientId });
+              await opts.bus.publish(roomTopic(msg.roomId), {
+                type: "message",
+                message: saved,
+                clientId: msg.clientId,
+                // Secret: the registry delivers it only to these people (and removes this field).
+                ...(audience.audience ? { audience: audience.audience.allowedIds } : {}),
+              });
             } catch (err) {
               // The message IS saved; people will see it in history next time they join.
               request.log.error({ err }, "failed to publish message");

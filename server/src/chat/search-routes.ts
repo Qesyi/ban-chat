@@ -6,6 +6,7 @@ import { db } from "../db/client.js";
 import { messages, roomMembers, rooms, users } from "../db/schema.js";
 import { requireAuth } from "../auth/guard.js";
 import { validationError } from "../http-errors.js";
+import { visibleTo } from "./service.js";
 
 const searchSchema = z.object({ q: z.string().trim().min(2, "Type at least 2 characters").max(100) });
 const MAX_RESULTS = 30;
@@ -59,6 +60,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
             eq(roomMembers.hidden, false), // a chat I deleted from my list is not searchable
             isNull(messages.deletedAt), // deleted messages have no text anyway
             gt(messages.id, sql`coalesce(${roomMembers.clearedBeforeId}, 0)`),
+            visibleTo(me), // secrets hidden from me are not searchable
             sql`${messages.content} ilike ${pattern} escape '\\'`,
           ),
         )

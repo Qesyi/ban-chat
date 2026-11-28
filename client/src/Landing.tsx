@@ -225,7 +225,7 @@ export default function Landing({ onStart }: { onStart: (mode: "login" | "regist
       </section>
 
       <footer className="relative border-t border-line px-5 py-8 text-center text-xs text-ink-3">
-        BorakApaNi?! is a hobby project, built with React, Fastify, PostgreSQL and Redis.
+        Built by Ameer Aqasyah 2026.
       </footer>
     </div>
   );

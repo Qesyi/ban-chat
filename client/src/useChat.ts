@@ -14,6 +14,8 @@ export type Pending = {
   roomId: string;
   content: string;
   replyTo?: number;
+  // Secret message: the people it is hidden from (kept with the name so the pending bubble can say so).
+  hideFrom?: { id: string; username: string }[];
   createdAt: string;
   status: "sending" | "failed";
   error?: string;
@@ -224,6 +226,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
           content: p.content,
           clientId: p.clientId,
           ...(p.replyTo !== undefined ? { replyTo: p.replyTo } : {}),
+          ...(p.hideFrom && p.hideFrom.length > 0 ? { hideFrom: p.hideFrom.map((h) => h.id) } : {}),
         }),
       );
       stopTimer(p.clientId);
@@ -491,7 +494,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   // Returns false if the line is down, so the caller can keep the text the user typed.
   // Otherwise the message shows up at once as "sending..." and is replaced by the real one.
   const send = useCallback(
-    (roomId: string, content: string, replyTo?: number): boolean => {
+    (roomId: string, content: string, replyTo?: number, hideFrom?: { id: string; username: string }[]): boolean => {
       const ws = socketRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       const p: Pending = {
@@ -499,6 +502,7 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
         roomId,
         content,
         replyTo,
+        hideFrom,
         createdAt: new Date().toISOString(),
         status: "sending",
       };
@@ -586,13 +590,14 @@ export function useChat({ roomIds, dmRoomIds, activeRoomId, userId, onSessionExp
   );
 
   // "I'm typing in this room": tell the others, at most once every few seconds. Best effort.
-  const sendTyping = useCallback((roomId: string) => {
+  // While writing a secret, `hideFrom` keeps the hint away from the hidden people too.
+  const sendTyping = useCallback((roomId: string, hideFrom?: string[]) => {
     const ws = socketRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const now = Date.now();
     if (now - (lastTypingSent.current[roomId] ?? 0) < TYPING_SEND_GAP_MS) return;
     lastTypingSent.current[roomId] = now;
-    ws.send(JSON.stringify({ type: "typing", roomId }));
+    ws.send(JSON.stringify({ type: "typing", roomId, ...(hideFrom && hideFrom.length > 0 ? { hideFrom } : {}) }));
   }, []);
 
   // "I've looked at this room": clear its badge.

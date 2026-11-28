@@ -6,6 +6,7 @@ import type { ConnectionStatus, Pending, Presence, Receipt } from "./useChat.ts"
 import Avatar from "./Avatar.tsx";
 import { lastSeenText } from "./format.ts";
 import PendingBubble from "./PendingBubble.tsx";
+import HideFromSheet, { type Hidden } from "./HideFromSheet.tsx";
 import MembersPanel from "./MembersPanel.tsx";
 import Sheet from "./Sheet.tsx";
 import MessageBubble, { type Quote, type Tick } from "./MessageBubble.tsx";
@@ -15,6 +16,13 @@ const MAX_LENGTH = 2000; // same limit as the server
 // "last seen today at 14:32" / "last seen yesterday at 09:05" / "last seen 3 Nov at 18:20"
 // Messages from the same person within this time join into one "run" (one name, one timestamp).
 const RUN_GAP_MS = 5 * 60 * 1000;
+
+// Two "hidden from" lists as one, without duplicates (a reply to a secret keeps the secret's list).
+function mergeHidden(a: Hidden[], b: Hidden[]): Hidden[] {
+  const byId = new Map<string, Hidden>();
+  for (const h of [...a, ...b]) byId.set(h.id, h);
+  return [...byId.values()];
+}
 
 const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
 
@@ -99,7 +107,7 @@ export default function ChatRoom({
   receipt: Receipt | undefined; // DMs: how far the other person has received / read
   typingNames: string[]; // who else is typing in this room right now
   presence: Presence | undefined; // DMs: the other person's online / last seen (undefined = show nothing)
-  onTyping: () => void; // "I'm typing": the screen sends it at most every few seconds
+  onTyping: (hideFrom?: string[]) => void; // "I'm typing": sent at most every few seconds (not to hidden people)
   hasMore: boolean; // older messages exist on the server that we haven't loaded
   loadingOlder: boolean;
   onLoadOlder: () => void;
@@ -112,7 +120,7 @@ export default function ChatRoom({
   onRetry: (clientId: string) => void;
   onDiscard: (clientId: string) => void;
   unreadAtOpen: number; // how many unread messages this room had when I opened it
-  onSend: (content: string, replyTo?: number) => boolean;
+  onSend: (content: string, replyTo?: number, hideFrom?: Hidden[]) => boolean;
   onAddMember: (username: string) => Promise<{ added: boolean }>;
   onSearchPeople: (q: string) => Promise<Person[]>;
   onOpenContact: (userId: string, username: string) => void; // tap a name: open that person's card
@@ -131,6 +139,9 @@ export default function ChatRoom({
   const [draft, setDraft] = useState("");
   const [showMembers, setShowMembers] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  // SECRET mode (groups only): who the NEXT message is hidden from. One-shot: cleared after sending.
+  const [hidden, setHidden] = useState<Hidden[]>([]);
+  const [picking, setPicking] = useState(false);
   const [memberNames, setMemberNames] = useState<string[] | null>(null); // for @-suggestions, loaded on first "@"
   const scrollRef = useRef<HTMLDivElement>(null);
   // Remembers how the list looked after the last render, to keep the view steady when older
@@ -212,14 +223,21 @@ export default function ChatRoom({
     lastLayout.current = { firstId, height: el.scrollHeight };
   });
 
+  // A reply to a secret message stays hidden from the same people (the server enforces this too).
+  const canHide = room.type === "group" && !room.isSystem;
+  const inherited = canHide ? (replyingTo?.hiddenFrom ?? []) : [];
+  const effectiveHidden = canHide ? mergeHidden(inherited, hidden) : [];
+  const secret = effectiveHidden.length > 0;
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
     if (!text) return;
-    if (onSend(text, replyingTo?.id)) {
+    if (onSend(text, replyingTo?.id, secret ? effectiveHidden : undefined)) {
       // if the line is down, keep what they typed
       setDraft("");
       setReplyingTo(null);
+      setHidden([]); // secret mode is one-shot: the next message goes to everyone again
     }
   };
 
@@ -228,11 +246,14 @@ export default function ChatRoom({
   const suggestions =
     mentionQuery === null || memberNames === null
       ? []
-      : memberNames.filter((n) => n !== user.username && n.startsWith(mentionQuery.toLowerCase())).slice(0, 5);
+      : memberNames
+          .filter((n) => n !== user.username && n.startsWith(mentionQuery.toLowerCase()))
+          .filter((n) => !effectiveHidden.some((h) => h.username === n)) // don't suggest tagging someone it is hidden from
+          .slice(0, 5);
 
   const onDraftChange = (value: string) => {
     setDraft(value);
-    if (value.trim()) onTyping();
+    if (value.trim()) onTyping(secret ? effectiveHidden.map((h) => h.id) : undefined);
     // Load the member list once, the first time someone starts an @-mention.
     if (memberNames === null && room.type === "group" && /(?:^|\s)@[a-z0-9_]*$/i.test(value)) {
       loadMembers()
@@ -529,7 +550,49 @@ export default function ChatRoom({
         </ul>
       )}
 
+      {secret && (
+        <div className="animate-fade mx-3 mt-2 flex items-center justify-between gap-2 rounded-xl border-l-2 border-secret bg-secret-soft px-3 py-1.5 text-xs">
+          <button type="button" onClick={() => setPicking(true)} className="min-w-0 text-left">
+            <span className="block truncate font-semibold text-secret">
+              Secret · hidden from {effectiveHidden.map((h) => `@${h.username}`).join(", ")}
+            </span>
+            <span className="block truncate text-ink-2">
+              {inherited.length > 0 ? "A reply to a secret stays hidden · tap to hide more" : "Only your next message · tap to change"}
+            </span>
+          </button>
+          {hidden.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHidden([])}
+              aria-label="Send to everyone again"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-fill-2 text-ink-2"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
+
       <form onSubmit={submit} className="glass flex items-center gap-2 border-t border-line px-3 py-2.5">
+        {canHide && (
+          <button
+            type="button"
+            onClick={() => setPicking(true)}
+            aria-label="Hide next message from some people"
+            title="Hide next message from some people"
+            className={
+              "flex h-10 w-10 shrink-0 items-center justify-center rounded-full " +
+              (secret ? "bg-secret text-white" : "bg-fill text-ink-2 hover:bg-fill-2")
+            }
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9.9 4.2A10.6 10.6 0 0 1 12 4c6.5 0 10 8 10 8a17 17 0 0 1-2.2 3.2" />
+              <path d="M6.6 6.6A16.5 16.5 0 0 0 2 12s3.5 8 10 8c1.9 0 3.6-.6 5-1.5" />
+              <path d="M14.1 14.1A3 3 0 1 1 9.9 9.9" />
+              <path d="m2 2 20 20" />
+            </svg>
+          </button>
+        )}
         <input
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
@@ -544,14 +607,20 @@ export default function ChatRoom({
           maxLength={MAX_LENGTH}
           placeholder={online ? "Message" : "Reconnecting…"}
           aria-label="Message"
-          className="min-w-0 flex-1 rounded-full bg-fill px-4 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent"
+          className={
+            "min-w-0 flex-1 rounded-full bg-fill px-4 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 " +
+            (secret ? "focus:ring-secret" : "focus:ring-accent")
+          }
         />
         {draft.trim() && (
           <button
             type="submit"
             disabled={!online}
             aria-label="Send"
-            className="animate-sheet flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40"
+            className={
+              "animate-sheet flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-on-accent disabled:opacity-40 " +
+              (secret ? "bg-secret hover:opacity-90" : "bg-accent hover:bg-accent-hover")
+            }
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 19V5" />
@@ -560,6 +629,10 @@ export default function ChatRoom({
           </button>
         )}
       </form>
+
+      {picking && canHide && (
+        <HideFromSheet loadMembers={loadMembers} meId={user.id} chosen={hidden} onChange={setHidden} onClose={() => setPicking(false)} />
+      )}
 
       {showMembers && canSeeMembers && (
         <Sheet title="Group info" onClose={() => setShowMembers(false)}>

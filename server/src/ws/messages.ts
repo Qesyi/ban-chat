@@ -18,9 +18,13 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
       .string()
       .regex(/^[A-Za-z0-9_-]{8,64}$/)
       .optional(),
+    // Optional: SECRET message. These members of the group will not receive it (and never see it
+    // in history, search or their chat list). Checked on the server: members only, not yourself.
+    hideFrom: z.array(z.uuid()).max(50).optional(),
   }),
   // "I'm typing in this room" (never stored; the client repeats it every few seconds while typing)
-  z.object({ type: z.literal("typing"), roomId: z.uuid() }),
+  // `hideFrom`: while writing a secret, the "typing..." hint must skip those people too.
+  z.object({ type: z.literal("typing"), roomId: z.uuid(), hideFrom: z.array(z.uuid()).max(50).optional() }),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { errorText } from "./api.ts";
 import { isEmojiOnly } from "./format.ts";
+import HiddenLabel from "./HiddenLabel.tsx";
 import MessageMenu from "./MessageMenu.tsx";
 import { MENU_WIDTH, menuHeight } from "./messageMenuLayout.ts";
 import type { ChatMessage } from "./types.ts";
@@ -332,6 +333,8 @@ export default function MessageBubble({
           ) : (
             <p className="break-words whitespace-pre-wrap">{renderContent(message.content, message.mentions, myUsername)}</p>
           )}
+
+          {message.hiddenFrom.length > 0 && <HiddenLabel names={message.hiddenFrom.map((h) => h.username)} />}
 
           {confirmDelete && (
             <div className="mt-1.5 flex items-center gap-3" onClick={(e) => e.stopPropagation()}>

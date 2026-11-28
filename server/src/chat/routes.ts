@@ -8,6 +8,7 @@ import { roomTopic, userTopic, type RoomBus } from "./bus.js";
 import type { Presence } from "./presence.js";
 import { validationError } from "../http-errors.js";
 import { GENERAL_ROOM_NAME } from "./general.js";
+import { visibleTo } from "./service.js";
 import {
   addMemberSchema,
   createDmSchema,
@@ -123,6 +124,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
             and ${messages.id} > greatest(${roomMembers.lastReadId}, coalesce(${roomMembers.clearedBeforeId}, 0))
             and ${messages.userId} <> ${me}
             and ${messages.deletedAt} is null
+            and ${visibleTo(me)}
         )`,
       })
       .from(roomMembers)
@@ -162,6 +164,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
               and(
                 inArray(messages.roomId, roomIds),
                 gt(messages.id, sql`coalesce(${roomMembers.clearedBeforeId}, 0)`),
+                visibleTo(me), // a secret hidden from me must not show in my chat list
               ),
             )
             .orderBy(messages.roomId, desc(messages.id));

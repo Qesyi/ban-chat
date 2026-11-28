@@ -12,4 +12,6 @@ export type ChatMessage = {
   replyTo: { id: number; userId: string; username: string; content: string; deleted: boolean } | null;
   mentions: string[]; // usernames @-mentioned in the text who are members of the room
   reactions: { emoji: string; users: string[] }[]; // user ids per emoji
+  // Secret message: who it was hidden from ("Hidden from Sam"). Empty for a normal message.
+  hiddenFrom: { id: string; username: string }[];
 };

@@ -27,6 +27,8 @@
   --bubble-out: var(--accent); /* my messages */
 
   --ok: #1fa84f; /* online, success */
+  --secret: #8e4ef0; /* secret messages: composer mode + "Hidden from" label */
+  --secret-soft: rgb(142 78 240 / 0.14);
   --danger: #e5362b;
 
   --glass-hi: rgb(255 255 255 / 0.35); /* the faint light on the top edge of glass */
@@ -50,6 +52,8 @@
     --bubble-in: #2c2c2e;
 
     --ok: #32d74b;
+    --secret: #bf5af2;
+    --secret-soft: rgb(191 90 242 / 0.22);
     --danger: #ff453a;
 
     --glass-hi: rgb(255 255 255 / 0.07);
@@ -75,6 +79,8 @@
   --color-on-accent: var(--on-accent);
   --color-bubble-in: var(--bubble-in);
   --color-bubble-out: var(--bubble-out);
+  --color-secret: var(--secret);
+  --color-secret-soft: var(--secret-soft);
   --color-ok: var(--ok);
   --color-danger: var(--danger);
 }

@@ -1,5 +1,6 @@
 import type { Pending } from "./useChat.ts";
 import type { Quote } from "./MessageBubble.tsx";
+import HiddenLabel from "./HiddenLabel.tsx";
 
 // My message that the server has not confirmed yet: a pale bubble with "Sending…", or a failed one
 // with "Not sent · Retry · Delete". It is replaced by the real message when that arrives.
@@ -31,6 +32,7 @@ export default function PendingBubble({
           </p>
         )}
         <p className="whitespace-pre-wrap break-words">{pending.content}</p>
+        {pending.hideFrom && pending.hideFrom.length > 0 && <HiddenLabel names={pending.hideFrom.map((h) => h.username)} />}
         {!failed && <p className="mt-0.5 text-right text-[11px] opacity-70">Sending…</p>}
       </div>
       {failed && (
