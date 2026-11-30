@@ -1,6 +1,6 @@
 # BorakApaNi?! — real-time chat
 
-[![CI](https://github.com/qesyi/ban-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/qesyi/ban-chat/actions/workflows/ci.yml)
+[![CI](https://github.com/Qesyi/ban-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/Qesyi/ban-chat/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
