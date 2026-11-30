@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
+import { sql } from "drizzle-orm";
 import { Redis } from "ioredis";
 import fastifyCookie from "@fastify/cookie";
 import fastifyJwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import fastifyWebsocket from "@fastify/websocket";
 import { env } from "./config.js";
+import { db } from "./db/client.js";
 import { authRoutes } from "./auth/routes.js";
 import { wsRoutes } from "./ws/routes.js";
 import { roomRoutes } from "./chat/routes.js";
@@ -13,6 +15,7 @@ import { messageRoutes } from "./chat/message-routes.js";
 import { searchRoutes } from "./chat/search-routes.js";
 import { usersRoutes } from "./chat/users-routes.js";
 import { RoomBus } from "./chat/bus.js";
+import { createUserLimit } from "./chat/limits.js";
 import { createRegistry } from "./chat/registry.js";
 import { createPresence } from "./chat/presence.js";
 import { registerMembershipSweep } from "./chat/sweep.js";
@@ -32,6 +35,10 @@ export type AppOptions = {
   // (that is how a test plays "two servers"); a bad URL simulates Redis being down.
   rateLimitNamespace?: string;
   rateLimitRedisUrl?: string;
+  // Believe X-Forwarded-For? (see TRUST_PROXY in config.ts). Tests can force it either way.
+  trustProxy?: boolean | string[];
+  // Replace every per-person limit on the REST routes (tests: a huge number, or a tiny one).
+  userRateLimitMax?: number;
 };
 
 // In tests we fire many requests from one address, so the default is effectively "off".
@@ -39,7 +46,9 @@ export type AppOptions = {
 const DEFAULT_AUTH_LIMIT = env.NODE_ENV === "test" ? 10_000 : 10;
 
 export function buildApp(options: AppOptions = {}) {
-  const app = Fastify({ logger: true });
+  const app = Fastify({ logger: true, trustProxy: options.trustProxy ?? env.TRUST_PROXY });
+  // In tests we fire many requests as one person, so the per-person limits are effectively "off".
+  const userLimit = createUserLimit(options.userRateLimitMax ?? (env.NODE_ENV === "test" ? 100_000 : undefined));
 
   // Order matters: cookie support first, then JWT (which can read the cookie).
   app.register(fastifyCookie);
@@ -95,7 +104,19 @@ export function buildApp(options: AppOptions = {}) {
     await Promise.allSettled([bus.close(), presence.close()]);
   });
 
+  // "Is the process alive?" (cheap: Docker restarts the container if this fails.)
   app.get("/health", async () => ({ status: "ok" }));
+  // "Can it actually do its job?" (needs the database AND Redis.) A proxy / load balancer can use
+  // this to stop sending visitors to a server that has lost its database.
+  app.get("/ready", async (_request, reply) => {
+    try {
+      await Promise.all([db.execute(sql`select 1`), bus.ping()]);
+      return { status: "ready" };
+    } catch (err) {
+      app.log.warn({ err }, "not ready");
+      return reply.status(503).send({ status: "unavailable" });
+    }
+  });
   app.register(authRoutes, {
     rateLimit: {
       max: options.authRateLimitMax ?? DEFAULT_AUTH_LIMIT,
@@ -104,8 +125,8 @@ export function buildApp(options: AppOptions = {}) {
     presence,
   });
 
-  app.register(roomRoutes, { bus, presence });
-  app.register(messageRoutes, { bus });
+  app.register(roomRoutes, { bus, presence, userLimit });
+  app.register(messageRoutes, { bus, userLimit });
   app.register(searchRoutes);
   app.register(usersRoutes);
   app.register(wsRoutes, {

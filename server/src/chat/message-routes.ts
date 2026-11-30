@@ -7,6 +7,7 @@ import { requireAuth } from "../auth/guard.js";
 import { validationError } from "../http-errors.js";
 import { MAX_MESSAGE_LENGTH } from "../ws/messages.js";
 import { roomTopic, type RoomBus } from "./bus.js";
+import { LIMITS, type UserLimit } from "./limits.js";
 import { REACTION_EMOJIS } from "./reactions.js";
 import { getAudience, isMember, loadMessage, olderMessages, resolveMentions, visibleTo, type ChatMessage } from "./service.js";
 
@@ -20,7 +21,7 @@ const messageParamsSchema = z.object({
 const reactionSchema = z.object({ emoji: z.enum(REACTION_EMOJIS) });
 const editSchema = z.object({ content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH) });
 
-export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, opts) => {
+export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus; userLimit: UserLimit }> = async (app, opts) => {
   // Everyone in the room needs to see an edit or a delete, so it goes to the ROOM's topic (not
   // someone's personal mailbox). BEST EFFORT: the database already holds the truth, and anyone
   // who misses the note sees the right text the next time they load the room.
@@ -56,7 +57,7 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   // ---------- OLDER HISTORY ----------
   // "Give me the messages before id N." `limit` defaults to a screenful (50); the client asks for
   // more (up to 1000) only when jumping to an old message, so the list stays gap-free.
-  app.get("/rooms/:id/messages", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/rooms/:id/messages", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.readHistory) }, async (request, reply) => {
     const params = z.object({ id: z.uuid() }).safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const query = z
@@ -75,7 +76,7 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   });
 
   // ---------- EDIT MY MESSAGE ----------
-  app.patch("/rooms/:id/messages/:messageId", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/rooms/:id/messages/:messageId", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.editMessage) }, async (request, reply) => {
     const params = messageParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = editSchema.safeParse(request.body);
@@ -117,7 +118,7 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   });
 
   // ---------- DELETE MY MESSAGE, FOR EVERYONE ----------
-  app.delete("/rooms/:id/messages/:messageId", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/rooms/:id/messages/:messageId", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.editMessage) }, async (request, reply) => {
     const params = messageParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const { id: roomId, messageId } = params.data;
@@ -144,7 +145,7 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   });
 
   // ---------- REACT TO A MESSAGE (any member; one reaction each, which you can change) ----------
-  app.put("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth }, async (request, reply) => {
+  app.put("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.react) }, async (request, reply) => {
     const params = messageParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = reactionSchema.safeParse(request.body);
@@ -171,7 +172,7 @@ export const messageRoutes: FastifyPluginAsync<{ bus: RoomBus }> = async (app, o
   });
 
   // ---------- TAKE MY REACTION BACK ----------
-  app.delete("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/rooms/:id/messages/:messageId/reaction", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.react) }, async (request, reply) => {
     const params = messageParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const { id: roomId, messageId } = params.data;

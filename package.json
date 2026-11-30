@@ -6,6 +6,8 @@
   "scripts": {
     "dev:server": "tsx watch server/src/index.ts",
     "dev:client": "npm --prefix client run dev",
+    "build:server": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
@@ -18,7 +20,7 @@
     "@fastify/websocket": "^11.3.7",
     "bcrypt": "^6.0.0",
     "dotenv": "^16.4.0",
-    "drizzle-orm": "^0.44.0",
+    "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
     "ioredis": "^6.0.0",
     "pg": "^8.13.0",

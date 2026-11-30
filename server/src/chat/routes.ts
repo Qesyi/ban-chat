@@ -8,6 +8,7 @@ import { roomTopic, userTopic, type RoomBus } from "./bus.js";
 import type { Presence } from "./presence.js";
 import { validationError } from "../http-errors.js";
 import { GENERAL_ROOM_NAME } from "./general.js";
+import { LIMITS, type UserLimit } from "./limits.js";
 import { visibleTo } from "./service.js";
 import {
   addMemberSchema,
@@ -24,7 +25,7 @@ import {
 // What you are inside ONE group. The owner holds the master key, admins are helpers.
 type Role = "owner" | "admin" | "member";
 
-export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }> = async (app, opts) => {
+export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence; userLimit: UserLimit }> = async (app, opts) => {
   // Drop a note into each person's personal mailbox. BEST EFFORT: the database already holds the
   // truth, so if Redis hiccups the change simply shows up on their next reload or reconnect.
   // It must never turn a successful request into an error.
@@ -79,7 +80,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
 
   // "Which rooms am I on the guest list for?" The client needs this to know what to join.
   // The WHERE clause is the whole security story: only rooms where YOU are a member.
-  app.get("/rooms", { preHandler: requireAuth }, async (request) => {
+  app.get("/rooms", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.listRooms) }, async (request) => {
     const me = request.user.sub;
     // For a DM, also fetch "the OTHER person" (the other row on the guest list), because a DM
     // has no name of its own: the screen shows who you're talking to. Groups get null.
@@ -211,7 +212,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- CREATE A GROUP ----------
-  app.post("/rooms", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/rooms", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.createRoom) }, async (request, reply) => {
     const parsed = createRoomSchema.safeParse(request.body);
     if (!parsed.success) return reply.status(400).send(validationError(parsed.error.issues));
     const userId = request.user.sub;
@@ -255,7 +256,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- EDIT A GROUP: rename / description (owner or admin) ----------
-  app.patch("/rooms/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/rooms/:id", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = updateRoomSchema.safeParse(request.body);
@@ -291,7 +292,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   // Nothing is deleted for the other person. For me the chat leaves the list, and I only see
   // messages newer than this moment. It comes back when someone writes (see ws/routes.ts) or
   // when I open the person again. Groups are not hidden: you LEAVE them instead.
-  app.post("/rooms/:id/hide", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/rooms/:id/hide", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const roomId = params.data.id;
@@ -317,7 +318,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- "I'VE RECEIVED / READ UP TO HERE" (any member) ----------
-  app.post("/rooms/:id/receipts", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/rooms/:id/receipts", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.receipts) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = receiptSchema.safeParse(request.body);
@@ -386,7 +387,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- DELETE A GROUP FOR EVERYONE (owner only) ----------
-  app.delete("/rooms/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/rooms/:id", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const roomId = params.data.id;
@@ -406,7 +407,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- ADD SOMEONE TO A GROUP (owner or admin) ----------
-  app.post("/rooms/:id/members", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/rooms/:id/members", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.addMember) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = addMemberSchema.safeParse(request.body);
@@ -449,7 +450,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- START (OR REOPEN) A DIRECT MESSAGE ----------
-  app.post("/dms", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/dms", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.startDm) }, async (request, reply) => {
     const body = createDmSchema.safeParse(request.body);
     if (!body.success) return reply.status(400).send(validationError(body.error.issues));
     const me = request.user.sub;
@@ -515,7 +516,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- WHO IS IN THIS GROUP? (members only) ----------
-  app.get("/rooms/:id/members", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/rooms/:id/members", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.listRooms) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
 
@@ -537,7 +538,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- MAKE SOMEONE AN ADMIN, OR TAKE IT BACK (owner only) ----------
-  app.patch("/rooms/:id/members/:userId", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/rooms/:id/members/:userId", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = memberParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = setRoleSchema.safeParse(request.body);
@@ -564,7 +565,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- HAND THE GROUP TO SOMEONE ELSE (owner only) ----------
-  app.post("/rooms/:id/transfer", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/rooms/:id/transfer", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const body = transferSchema.safeParse(request.body);
@@ -606,7 +607,7 @@ export const roomRoutes: FastifyPluginAsync<{ bus: RoomBus; presence: Presence }
   });
 
   // ---------- LEAVE A GROUP, or (owner/admin) REMOVE SOMEONE ----------
-  app.delete("/rooms/:id/members/:userId", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/rooms/:id/members/:userId", { preHandler: requireAuth, ...opts.userLimit(...LIMITS.adminAction) }, async (request, reply) => {
     const params = memberParamsSchema.safeParse(request.params);
     if (!params.success) return reply.status(400).send(validationError(params.error.issues));
     const { id: roomId, userId: target } = params.data;
