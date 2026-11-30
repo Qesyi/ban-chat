@@ -9,7 +9,7 @@
 // Every line carries a timestamp, so every listener can compute "how long did this take to reach
 // me?". We keep adding people until the answers get slow or messages go missing.
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import WebSocket from "ws";
@@ -101,13 +101,23 @@ const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, M
 const fmt = (n) => (Number.isFinite(n) ? n.toFixed(0) : "-");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Runs in the background (execFile, NOT execFileSync): a synchronous call would freeze this whole
+// script for ~2 s while `docker stats` thinks, and every message arriving meanwhile would be
+// measured as 2 s late. (That was a real bug in the first version.)
 function dockerStats() {
-  try {
-    const out = execFileSync("docker", ["stats", "--no-stream", "--format", "{{.Name}}  cpu {{.CPUPerc}}  mem {{.MemUsage}}"], { timeout: 20000 }).toString();
-    return out.split(/\r?\n/).filter((l) => /^ban-/.test(l)).join("\n      ");
-  } catch {
-    return "(docker stats unavailable)";
-  }
+  return new Promise((resolve) => {
+    execFile(
+      "docker",
+      ["stats", "--no-stream", "--format", "{{.Name}}  cpu {{.CPUPerc}}  mem {{.MemUsage}}"],
+      { timeout: 20000 },
+      (err, out) =>
+        resolve(
+          err
+            ? "(docker stats unavailable)"
+            : out.split(/\r?\n/).filter((l) => /^ban-/.test(l)).join("\n      "),
+        ),
+    );
+  });
 }
 
 async function runStep(n, people) {
@@ -178,8 +188,9 @@ async function runStep(n, people) {
     );
   }
   await sleep((HOLD_S * 1000) / 2);
-  const stats = dockerStats();
+  const statsPromise = dockerStats(); // sampled in the background while people keep talking
   await sleep((HOLD_S * 1000) / 2);
+  const stats = await statsPromise;
   ending = true;
   timers.forEach((t) => (clearTimeout(t), clearInterval(t)));
   await sleep(3000); // let the last messages arrive

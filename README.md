@@ -119,6 +119,10 @@ client/src         React app
 deploy/            Caddyfile + front-door image
 ```
 
+## Load test
+
+`node loadtest/run.mjs` seeds fake users, opens real WebSockets through Caddy and measures how long a message takes to reach everyone in the room. On the production Docker stack, on one Windows laptop (generator and server on the same machine), **1,600 simultaneous users sending about 180 messages/s lost 0 messages, with p95 delivery time 16 ms** (server about 100 MB RAM, about 30% of one core). The ceiling was not found. Details and caveats: [docs/LOADTEST.md](docs/LOADTEST.md).
+
 ## Known limitations (honest list)
 
 - **No end-to-end encryption.** Traffic is encrypted in transit (HTTPS / WSS), but the server can read messages.
