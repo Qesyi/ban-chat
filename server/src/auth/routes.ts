@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import bcrypt from "bcrypt";
 import { eq } from "drizzle-orm";
@@ -9,10 +10,11 @@ import { loginSchema, registerSchema, updateProfileSchema } from "./schemas.js";
 import { clearAuthCookie, setAuthCookie } from "./cookies.js";
 import { requireAuth } from "./guard.js";
 import type { Presence } from "../chat/presence.js";
+import { userTopic, type RoomBus } from "../chat/bus.js";
 import { isUniqueViolation, validationError } from "../http-errors.js";
 
 // Settings handed to us by app.ts (so tests can change the limit).
-type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string }; presence: Presence };
+type AuthRoutesOptions = { rateLimit: { max: number; timeWindow: string }; presence: Presence; bus: RoomBus };
 
 // Higher = slower for attackers (and for us). Tests use the minimum (4), because hashing
 // at 12 makes the test suite crawl, and CPU-heavy tests time out when the PC is busy.
@@ -55,7 +57,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
         return created;
       });
 
-      setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
+      setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d", jti: randomUUID() }));
       return reply.status(201).send({ user });
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -84,7 +86,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
       return reply.status(401).send({ error: "Invalid email or password" });
     }
 
-    setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d" }));
+    setAuthCookie(reply, app.jwt.sign({ sub: user.id }, { expiresIn: "7d", jti: randomUUID() }));
     return {
       user: {
         id: user.id,
@@ -156,7 +158,20 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   });
 
   // ---------- LOGOUT ----------
-  app.post("/auth/logout", async (_request, reply) => {
+  // Cancels THIS login ticket only (other devices keep theirs) and hangs up this ticket's live
+  // connections on every server. Always ends with the cookie cleared and a 204, even when the
+  // ticket was already bad or Redis hiccups: the person asked to leave, so they leave.
+  app.post("/auth/logout", async (request, reply) => {
+    try {
+      await request.jwtVerify();
+      const { sub, jti, exp } = request.user;
+      if (jti) {
+        await app.revocations.revoke(jti, exp - Math.floor(Date.now() / 1000));
+        await opts.bus.publish(userTopic(sub), { type: "session_revoked", jti });
+      }
+    } catch (err) {
+      request.log.warn({ err }, "logout: could not revoke the token");
+    }
     clearAuthCookie(reply);
     return reply.status(204).send();
   });

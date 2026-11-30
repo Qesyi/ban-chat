@@ -18,6 +18,7 @@ import { RoomBus } from "./chat/bus.js";
 import { createUserLimit } from "./chat/limits.js";
 import { createRegistry } from "./chat/registry.js";
 import { createPresence } from "./chat/presence.js";
+import { createRevocations } from "./auth/revocation.js";
 import { registerMembershipSweep } from "./chat/sweep.js";
 import { registerHeartbeat } from "./ws/heartbeat.js";
 import { DEFAULT_MESSAGE_LIMIT, type MessageLimit } from "./ws/token-bucket.js";
@@ -96,12 +97,19 @@ export function buildApp(options: AppOptions = {}) {
     bus,
     log: app.log,
   });
+  // The "cancelled login tickets" board (see auth/revocation.ts).
+  const revocations = createRevocations({
+    redisUrl: env.REDIS_URL,
+    prefix: env.NODE_ENV === "test" ? "test:" : "",
+    log: app.log,
+  });
+  app.decorate("revocations", revocations);
   registerMembershipSweep(app, registry, options.membershipSweepMs ?? 60_000);
   app.addHook("onReady", async () => {
     await bus.ping(); // fail fast if Redis is down
   });
   app.addHook("onClose", async () => {
-    await Promise.allSettled([bus.close(), presence.close()]);
+    await Promise.allSettled([bus.close(), presence.close(), revocations.close()]);
   });
 
   // "Is the process alive?" (cheap: Docker restarts the container if this fails.)
@@ -123,6 +131,7 @@ export function buildApp(options: AppOptions = {}) {
       timeWindow: "1 minute",
     },
     presence,
+    bus,
   });
 
   app.register(roomRoutes, { bus, presence, userLimit });

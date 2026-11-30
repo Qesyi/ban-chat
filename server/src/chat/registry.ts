@@ -46,6 +46,8 @@ export function createRegistry(bus: RoomBus) {
   const subscriptions = new Map<string, Promise<void>>();
   // Whose connection is this? (Needed to cut off the right person when they're removed.)
   const socketUser = new WeakMap<WebSocket, string>();
+  // Which login ticket (jti) did this connection come in with? (Needed to hang up on logout.)
+  const socketJti = new WeakMap<WebSocket, string>();
 
   function leaveTopic(topic: string, socket: WebSocket) {
     const set = listeners.get(topic);
@@ -83,6 +85,15 @@ export function createRegistry(bus: RoomBus) {
     // ...except that "you were removed from a room" is acted on RIGHT HERE, on the server. We
     // don't trust the browser to stop listening: we stop sending it that room's messages.
     if (topic.startsWith(USER_PREFIX)) {
+      // "This login ticket was cancelled": hang up on the connections that came in with it
+      // (and only those: the same person's other devices stay). Never forwarded to browsers.
+      const note = parseNote(text);
+      if (note?.type === "session_revoked" && typeof note.jti === "string") {
+        for (const socket of [...sockets]) {
+          if (socketJti.get(socket) === note.jti) socket.close(1008, "Logged out");
+        }
+        return;
+      }
       const roomId = removedRoomId(text);
       if (roomId) for (const socket of sockets) leaveTopic(roomTopic(roomId), socket);
     }
@@ -151,8 +162,9 @@ export function createRegistry(bus: RoomBus) {
     join: (roomId: string, socket: WebSocket) => joinTopic(roomTopic(roomId), socket),
     leave: (roomId: string, socket: WebSocket) => leaveTopic(roomTopic(roomId), socket),
     // This connection wants its owner's personal notes (e.g. "you were added to a group").
-    listenUser: (userId: string, socket: WebSocket) => {
+    listenUser: (userId: string, socket: WebSocket, jti?: string) => {
       socketUser.set(socket, userId); // remember whose it is BEFORE anything can await
+      if (jti) socketJti.set(socket, jti);
       return joinTopic(userTopic(userId), socket);
     },
     leaveAll(socket: WebSocket) {

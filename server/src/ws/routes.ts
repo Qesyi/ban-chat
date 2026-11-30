@@ -283,7 +283,10 @@ export const wsRoutes: FastifyPluginAsync<WsRoutesOptions> = async (app, opts) =
         if (socket.readyState !== socket.OPEN) return; // left already
         // Open this person's personal mailbox BEFORE saying hello, so nothing sent to them
         // after "welcome" can be missed. (If Redis is down, the catch below closes the socket.)
-        await opts.registry.listenUser(user.id, socket);
+        await opts.registry.listenUser(user.id, socket, request.user.jti);
+        // Logged out in the tiny gap before we started listening? Then nobody told this socket.
+        const jti = request.user.jti;
+        if (jti && (await app.revocations.isRevoked(jti))) return socket.close(1008, "Logged out");
         send({ type: "welcome", user });
 
         // Hang this connection's name tag. Presence is a nice-to-have: if Redis hiccups here the
