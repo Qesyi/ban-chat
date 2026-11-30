@@ -105,6 +105,8 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 
 On a real server set `SITE_ADDRESS=your.domain` and `CLIENT_ORIGIN=https://your.domain`; Caddy then gets and renews the HTTPS certificate by itself.
 
+Full server runbook (one-command setup, DNS, backups with a CI-tested restore drill, updating): [docs/DEPLOY.md](docs/DEPLOY.md).
+
 ## Project layout
 
 ```

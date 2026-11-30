@@ -1,6 +1,6 @@
 # Front-door image: builds the React app, then puts the finished files INSIDE a Caddy image.
 # Build context is the repository root (see docker-compose.prod.yml).
-FROM node:22-slim AS client
+FROM --platform=$BUILDPLATFORM node:22-slim AS client
 WORKDIR /app
 COPY client/package.json client/package-lock.json ./
 RUN npm ci

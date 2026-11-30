@@ -2,7 +2,7 @@
 #  1. build: all dependencies + TypeScript compiler -> dist/
 #  2. deps:  production dependencies only (no vitest, tsx, drizzle-kit...)
 #  3. final: node + deps + compiled code + SQL migrations, running as the non-root user "node"
-FROM node:22-slim AS build
+FROM --platform=$BUILDPLATFORM node:22-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci

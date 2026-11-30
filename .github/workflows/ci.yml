@@ -129,6 +129,29 @@ jobs:
             -H "Cookie: token=$TOKEN" http://localhost/ws || true)
           echo "websocket upgrade status: $CODE"
           test "$CODE" = "101"
+      - name: Disaster-recovery drill (backup, destroy, restore, prove the data is back)
+        env:
+          BACKUP_DIR: ${{ runner.temp }}/backups
+        run: |
+          set -e
+          COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.prod"
+          count() { $COMPOSE exec -T postgres psql -U chat -d chat -tA -c "select count(*) from users where username='ci_smoke'"; }
+          test "$(count)" = "1"
+          bash deploy/backup.sh
+          # Simulate a disaster: the user disappears AFTER the backup was taken.
+          $COMPOSE exec -T postgres psql -U chat -d chat -c "delete from users where username='ci_smoke'"
+          test "$(count)" = "0"
+          bash deploy/restore.sh "$(ls -1t "$BACKUP_DIR"/ban-*.sql.gz | head -1)" --yes
+          for i in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' ban-server-1 2>/dev/null)" = healthy ] && break
+            sleep 2
+          done
+          test "$(count)" = "1"
+          # The restored account can really log in through the front door.
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"email":"ci_smoke@example.invalid","password":"correcthorse1"}' \
+            http://localhost/auth/login > /dev/null
+          echo "restore drill passed"
       - name: Show logs if something failed
         if: failure()
         run: docker compose -f docker-compose.prod.yml --env-file .env.prod logs --no-color --tail=200
