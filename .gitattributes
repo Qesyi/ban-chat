@@ -1,0 +1,5 @@
+# Always store text files with Unix line endings (LF), on every machine.
+# Stops the "LF will be replaced by CRLF" warnings on Windows and keeps shell scripts working on Linux/Docker.
+* text=auto eol=lf
+*.png binary
+*.ico binary
