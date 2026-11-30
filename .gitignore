@@ -4,3 +4,4 @@ dist
 *.bak
 CLAUDE.md.bak
 CLAUDE.md
+.env.prod

@@ -1,0 +1,35 @@
+# Caddy = the front door. It (1) gets and renews the HTTPS certificate by itself,
+# (2) hands out the React files, (3) forwards API + WebSocket traffic to the server box.
+# SITE_ADDRESS: "ban.ameeraqasyah.dev" on the real VM (-> automatic HTTPS),
+#               "http://localhost" for a local test (-> plain http, no certificate).
+{$SITE_ADDRESS:http://localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# Only our own files may run. 'unsafe-inline' for styles only (React style="" attributes).
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+
+	# Everything the server answers. /ws (WebSocket) is proxied automatically by Caddy.
+	@backend path /auth* /rooms* /dms* /search* /users* /ws
+	handle @backend {
+		reverse_proxy server:3000
+	}
+
+	# Everything else is the React app. Unknown paths fall back to index.html.
+	handle {
+		root * /srv
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		@entry not path /assets/*
+		header @entry Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

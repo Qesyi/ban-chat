@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+.git
+.env
+.env.*
+!.env.prod.example
+CLAUDE.md
+CLAUDE.md.bak
+*.bak
+check-db.mjs
+**/*.test.ts
