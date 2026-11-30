@@ -106,6 +106,13 @@
       "when": 1795893299852,
       "tag": "0014_familiar_nighthawk",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796000506126,
+      "tag": "0015_search_trgm_index",
+      "breakpoints": true
     }
   ]
 }
